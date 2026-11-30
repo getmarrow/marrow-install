@@ -283,7 +283,7 @@ test('advisory plans show the warning, run the protected command and record the 
       assert.equal(result.advisory, true);
       assert.equal(fs.existsSync(marker), true);
       assert.equal(api.calls.some((call) => call.pathname === '/v1/agent/enforcement'), false);
-      assert.match(stderr.text(), /Marrow advisory: this deploy action is not enforced on this plan \(gate warn\)/);
+      assert.match(stderr.text(), /Marrow warns: this deploy action is not enforced on this plan \(gate warn\)/);
       const commit = api.calls.find((call) => call.pathname === '/v1/agent/commit');
       assert.ok(commit, 'outcome must be recorded on advisory plans');
       assert.equal(commit.body.decision_id, shape.decision_id);

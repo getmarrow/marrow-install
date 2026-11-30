@@ -2898,7 +2898,7 @@ async function runGoverned(parsed, execution = {}) {
     const permitRequired = arbitrationApproved || (protectedAction && !approvedHold && decision?.enforced !== false);
     if (protectedAction && !approvedHold && !permitRequired) {
       advisory = true;
-      process.stderr.write(`Marrow advisory: this ${type} action is not enforced on this plan (gate ${decision?.decision}). Running it and recording the outcome.\n`);
+      process.stderr.write(`Marrow warns: this ${type} action is not enforced on this plan (gate ${decision?.decision}). Running it and recording the outcome.\n`);
     }
     if (permitRequired) {
       if (!gateReceiptId) throw new Error('Marrow runtime returned no gate receipt, so no action permit can be issued.');
