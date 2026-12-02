@@ -101,10 +101,24 @@ test('doctor writes nothing and the sentence names no secret or path', async () 
 
 test('README states the outage rule of the pinned MCP: high-risk actions are held, routine ones warn', () => {
   const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
-  const sentence = 'If Marrow is unreachable, hooks hold high-risk actions and let routine actions run with a warning, and the governed runner stops protected actions it cannot verify.';
-  assert.equal(readme.split(sentence).length - 1, 1);
+  // The slim README (#26) says it in one sentence: exactly one sentence starts "If Marrow is unreachable", it names both halves of the rule.
+  const visible = readme.replace(/<!--[\s\S]*?-->/g, '').replace(/^```[\s\S]*?^```/gm, '');
+  const sentences = visible.match(/If Marrow is unreachable[^\n]*?\.(?=\s|$)/g) || [];
+  assert.equal(sentences.length, 1, 'exactly one sentence starts "If Marrow is unreachable"');
+  assert.equal(readme.split('If Marrow is unreachable').length - 1, 1);
+  const sentence = sentences[0];
+  const hold = sentence.indexOf('hold high-risk actions');
+  const warn = sentence.indexOf('let routine actions run with a warning');
+  assert.ok(hold !== -1 && warn !== -1 && hold < warn, sentence);
   assert.equal(readme.includes('If Marrow is unreachable, hooks let actions run with a warning'), false);
+  assert.equal(/let (?:all |every )?actions run with a warning/.test(sentence), false, 'the outage sentence never says that all actions run with a warning');
+  assert.equal(/let high-risk actions run/i.test(sentence), false);
+  // The old sentence ended with a governed-runner clause that the slim README does not carry (NEEDS_MAIN, see the next test).
 });
+
+// NEEDS_MAIN (owner option A, slim README #26): "...and the governed runner stops protected actions it cannot verify" is no longer in the
+// README and no docs link in it names the governed runner; listed in reports/check-map.md; not dropped.
+test('NEEDS_MAIN: the README outage sentence says the governed runner stops protected actions it cannot verify', { skip: 'NEEDS_MAIN: the slim README dropped the governed-runner clause; no docs anchor names it' }, () => {});
 
 test('update: a host with several absent files is named once, in the report and in the summary; the AGENTS.md block keeps the older wording', async () => {
   const ws = workspace();

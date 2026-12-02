@@ -307,8 +307,25 @@ test('a hooks.json whose commands only look like Marrow\'s is an owner file: kep
 
 test('the README detection row names the Marrow hooks file as a signal', () => {
   const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
-  const row = readme.split('\n').find((line) => line.startsWith('| Codex | a `.codex`'));
-  assert.ok(row, 'the Codex detection row exists');
-  assert.match(row, /`hooks\.json` that holds a Marrow hook/);
-  assert.doesNotMatch(row, /Marrow-only or empty `hooks\.json` is not a signal/);
+  const lines = readme.split('\n');
+  // Never in the README, in any line: the claim the row used to refuse.
+  assert.equal(lines.some((line) => /Marrow-only or empty `hooks\.json` is not a signal/.test(line)), false);
+  const rows = lines.filter((line) => line.startsWith('| Codex |'));
+  // The slim README (#26) has no Codex detection table (the docs hold it). If a Codex row is ever in the README, it is held to the old row checks.
+  for (const row of rows) {
+    assert.ok(row.startsWith('| Codex | a `.codex`'), 'a Codex row in the README is the detection row');
+    assert.match(row, /`hooks\.json` that holds a Marrow hook/);
+    assert.doesNotMatch(row, /Marrow-only or empty `hooks\.json` is not a signal/);
+  }
+  assert.ok(rows.length <= 1, 'at most one Codex detection row');
+  if (rows.length === 0) {
+    // The README carries no Codex detection table or Codex-only note, and it links the docs that hold the install steps.
+    assert.equal(lines.some((line) => /^\|.*\bCodex\b.*\|/.test(line)), false, 'no table row names Codex in the slim README');
+    const visible = readme.replace(/<!--[\s\S]*?-->/g, '').replace(/^```[\s\S]*?^```/gm, '');
+    assert.match(visible, /\[[^\]\n]+\]\(https:\/\/getmarrow\.ai\/docs\/#quickstart-installer\)/, 'README links the docs installer anchor (configuration and hooks)');
+  }
 });
+
+// NEEDS_MAIN (owner option A, slim README #26): the positive check that the README names the Marrow hooks file as a Codex detection signal
+// has no anchor in the README (no Codex section; the docs hold it). Listed in reports/check-map.md; not dropped.
+test('NEEDS_MAIN: the README names the Marrow hooks file as a Codex detection signal (no Codex section in the slim README)', { skip: 'NEEDS_MAIN: no docs anchor for Codex detection in the slim README' }, () => {});
