@@ -2,6 +2,15 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.83
+
+v0.1.83. The MCP pin: v0.1.83 installs MCP `3.9.118` (source `5e3c15dfad1ced65fc3fba72c386e53bf0d688b1`, packed integrity `sha512-cfBKXQuGlK4MTPbBUgb3AlG7hJlL3FcnECTzI2qeKc1rxIi3SeN12hoHdSeCN5D48oxstcLj6Yfq10eVUXROIg==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
+
+- **MCP 3.9.118 and SDK 3.8.1.** The hooks this installer writes come from `@getmarrow/mcp` 3.9.118, which uses `@getmarrow/sdk` 3.8.1. What changed in the hook is in the 3.9.117 and 3.9.118 entries of the [MCP CHANGELOG](https://github.com/getmarrow/marrow-mcp/blob/master/CHANGELOG.md); 3.9.117 was never published.
+- **Clearer runner wording.** When your plan does not enforce a gate, the governed runner now says "Marrow warns" instead of "Marrow advisory". It still runs the action and records the outcome, as before.
+- **Shorter README.** The README is now a short getting-started guide. The full guide, the release notes and the trust boundaries are in the docs.
+- **No other installer behaviour change.** `install`, `update`, `--repair`, `doctor` and `verify` work as in v0.1.82; the 9 MCP files the tests vendor are byte-equal to the 3.9.116 ones.
+
 ## v0.1.82
 
 v0.1.82. The MCP pin: v0.1.82 installs MCP `3.9.116` (source `2606372056876e7a210cebad3e3698a3414fb250`, packed integrity `sha512-btIV6FJCR4lry+XEU08tNxYzqktCRXDobTGG9QSmE13HTSLMPIOzF1P8kC+2ogy6TkR9RpTgPfXzlQgA4pB36Q==`) and SDK `3.8.0` (packed integrity `sha512-XsnHFZ8iXQl6ZdqLKZF+lKXkRQcdXXtNZD6lShnYsMwjJ6kvx+JN7lxxgipL1fRX8f4SeoYx6QDQGrl2m1XmhA==`).
