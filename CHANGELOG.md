@@ -2,6 +2,19 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.84
+
+v0.1.84. The MCP pin: v0.1.84 installs MCP `3.9.119` (source `b4f6baa5d748172080a388b589290fb5a8805dd6`, packed integrity `sha512-vMir0NSjhwljLr5Dvmuh8bzMoBvaUKG5eAMnHyUAjT9nfzZ/nAoz0IgH3merwqgYeWpL9yb8a/G1ufgYzaxxug==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
+
+- **MCP 3.9.119, SDK 3.8.1 unchanged.** The hooks this installer writes come from `@getmarrow/mcp` 3.9.119, which uses `@getmarrow/sdk` 3.8.1. What changed in the hook is in the 3.9.119 entry of the [MCP CHANGELOG](https://github.com/getmarrow/marrow-mcp/blob/master/CHANGELOG.md).
+- **Doctor says why a plugin is not counted.** Without a key, `doctor` now gives the same reason and fix for an agent plugin it does not count as it gives with a key.
+- **Install log line.** If the install log cannot be written, the installer now says so, with the error code only, before the full report.
+- **Empty settings files.** An empty settings file, or one that starts with a byte-order mark, is now read like any other and no longer warns that it is unreadable. A file that still does not parse still warns.
+- **bypassPermissions warning.** The risk check now warns when a Claude Code settings file it reads, the managed settings file included, sets `permissions.defaultMode` to `bypassPermissions`. It names the file and the fix. It is a warning only.
+- **Grok fix named.** When `doctor` stops on an unsafe Grok hook path on a group-writable home, it now names the fix: `chmod go-w <dir>`.
+- **Uninstall needs your terminal.** `uninstall` now runs only when stdin, stdout and stderr are all a terminal, the same check `control disable` uses.
+- **No other installer behaviour change.** `install`, `update`, `--repair`, `doctor` and `verify` work as in v0.1.83; the MCP files the tests vendor are refreshed byte for byte from the published 3.9.119 pack (redact.js changed).
+
 ## v0.1.83
 
 v0.1.83. The MCP pin: v0.1.83 installs MCP `3.9.118` (source `5e3c15dfad1ced65fc3fba72c386e53bf0d688b1`, packed integrity `sha512-cfBKXQuGlK4MTPbBUgb3AlG7hJlL3FcnECTzI2qeKc1rxIi3SeN12hoHdSeCN5D48oxstcLj6Yfq10eVUXROIg==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
