@@ -25,7 +25,7 @@ const {
   windowsHookSkipEntries,
   windowsHookWriteSkipped,
 } = require('./windows-hooks');
-const { evidence: localControlEvidence } = require('./control-state');
+const { evidence: localControlEvidence, assertUninstallOwnerTerminal } = require('./control-state');
 const { claudeSettingsFacts, riskWarnings } = require('./risk-warnings');
 const { parseUserJson } = require('./user-json');
 const { runUpdatePath, settingsUpdateSummary } = require('./update-path');
@@ -40,7 +40,7 @@ const { KEYLESS_NEXT_STEP, ensureOwnerApiKey, ownerKeyStoreState, readOwnerKeyDe
 const { assertSafeBaseUrl, emitNoticeOnce, ownerKeyBaseUrl } = require('./base-url-policy');
 const { buildOwnToolMatchers } = require('./marrow-own-tools');
 const { detectAgentPlugins, describeAgentPlugin } = require('./agent-plugins');
-const { buildStatusEnv, runSeatbeltStatus, seatbeltLine, seatbeltReport, seatbeltWhyLine, statusInvocation } = require('./seatbelt-status');
+const { buildStatusEnv, runSeatbeltStatus, safeFixPath, seatbeltLine, seatbeltReport, seatbeltWhyLine, statusInvocation } = require('./seatbelt-status');
 const {
   delocalizeHookCommand,
   delocalizeHookScriptText,
@@ -1232,7 +1232,13 @@ function assertSafeGrokHookTarget(homePath, targetPath) {
     const stat = fs.lstatSync(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink()
       || (uid !== null && stat.uid !== uid) || (stat.mode & 0o022) !== 0) {
-      throw new Error(`Refusing Grok hook write through unsafe owner path: ${directory}`);
+      // F5: a folder that is yours and only writable by others (a group-writable home) names the same chmod fix the
+      // other group-writable checks give; the path is pasted only when it is plain (seatbelt-status safeFixPath).
+      const onlyWritable = stat.isDirectory() && !stat.isSymbolicLink() && (uid === null || stat.uid === uid);
+      const fix = !onlyWritable ? ''
+        : safeFixPath(directory, home) ? ` Fix: chmod go-w ${directory}, then run doctor again`
+        : ' Fix: run chmod go-w on that folder (it must be yours, not a link), then run doctor again';
+      throw new Error(`Refusing Grok hook write through unsafe owner path: ${directory}.${fix}`);
     }
   };
   checkDirectory(home);
@@ -4829,7 +4835,8 @@ function printKeylessDoctor(report, sink) {
   const findings = [
     [`missing hooks/config: ${missing.join('; ')}`, missing.length],
     [`possible env files: ${doctor.envHints.join(', ')}`, doctor.envHints.length],
-    ...(doctor.agent_plugins || []).map((plugin) => [`agent plugin not counted: ${plugin.host}`, !plugin.counted]),
+    // F-c: the same reason and fix the keyed doctor prints for that plugin (describeAgentPlugin); the plugin fix needs no key.
+    ...(doctor.agent_plugins || []).map((plugin) => [`agent plugin not counted: ${plugin.host}`, !plugin.counted, `agent plugin not counted: ${plugin.host}: ${plugin.summary}`]),
     ['hooks missing for a host', (doctor.hooks_missing_hosts || []).length],
     ['MCP config for an unknown host', (doctor.mcp_config_host_unknown || []).length],
     ['host coverage not configured', (doctor.skipped_hosts || []).length],
@@ -4849,7 +4856,7 @@ function printKeylessDoctor(report, sink) {
   out([
     `Marrow passive installer ${INSTALLER_ADAPTER_VERSION}`, `Root: ${report.root}${homeFolders().includes(realFolder(report.root)) ? ' (user-wide)' : ''}`, '',
     'No Marrow key is on this machine yet.', seatbeltLine(doctor.seatbelt), ...(why ? [why] : []), '',
-    ...findings.map(([name]) => `- ${name} (after the key, run doctor again)`), ...(findings.length ? [''] : []),
+    ...findings.map(([name, , line]) => (line ? `- ${line}` : `- ${name} (after the key, run doctor again)`)), ...(findings.length ? [''] : []),
     `Next step: ${KEYLESS_NEXT_STEP}`,
     ...(report.warnings.length ? ['', 'Warnings:', ...report.warnings.map((warning) => `- ${warning}`)] : []), '',
   ].join('\n'));
@@ -5839,7 +5846,7 @@ function writeInstallLog(home, text) {
   const directory = path.join(home, '.marrow', 'logs');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = fs.lstatSync(directory);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('unsafe log directory');
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw Object.assign(new Error('unsafe log directory'), { code: 'UNSAFE_LOG_DIRECTORY' });
   fs.chmodSync(directory, 0o700);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const filePath = path.join(directory, `install-${stamp}-${process.pid}.log`);
@@ -5863,13 +5870,16 @@ function enforceKeyEndpoint(options, ownerKey) {
   return options;
 }
 
-async function runCli(argv) {
+// `seams.terminal` is a test seam only (as control disable's options.terminal): bin/marrow-install.js passes argv alone.
+async function runCli(argv, seams = {}) {
   const options = parseArgs(argv);
   if (options.help) {
     process.stdout.write(usage());
     return;
   }
   if (options.uninstall) {
+    // The same owner terminal test as control disable, before anything is read or changed (preview included).
+    assertUninstallOwnerTerminal(seams && seams.terminal);
     const report = await uninstall(options);
     if (options.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     else printUninstallReport(report);
@@ -5946,14 +5956,17 @@ async function runCli(argv) {
   let full = '';
   printReport(report, (text) => { full += text; });
   let logPath = null;
+  let logError = null;
   try {
     logPath = writeInstallLog(options.home, full);
-  } catch {
+  } catch (error) {
     logPath = null;
+    // F-a: the error code only (EACCES, ENOSPC, ...): never the message text, which can carry other paths.
+    logError = error && typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{1,31}$/.test(error.code) ? error.code : 'UNKNOWN';
   }
   process.stdout.write(`${[...lines, ...(updatePath ? settingsUpdateSummary(updatePath) : [])].join('\n')}\n`);
   if (logPath) process.stdout.write(`Full report: ${logPath}\n`);
-  else process.stdout.write(`\n${full}`);
+  else process.stdout.write(`\nThe install log was not written to ~/.marrow/logs (${logError}); the full report follows.\n${full}`);
   if (selfTestFailed) process.exitCode = 1;
 }
 

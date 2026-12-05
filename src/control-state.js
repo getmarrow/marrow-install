@@ -133,10 +133,23 @@ function readOneLine(input, timeoutMs) {
     lines.once('close', () => finish(null));
   });
 }
+// The owner terminal test, shared by `control disable` and `uninstall`: stdin, stdout and stderr all a terminal.
+// `terminal` is the test seam (a function argument; nothing from the environment, a flag or a file is read).
+function ownerTerminalStreams(terminal = {}) {
+  const given = terminal || {};
+  return { stdin: given.stdin || process.stdin, stdout: given.stdout || process.stdout, stderr: given.stderr || process.stderr };
+}
+function isOwnerTerminal(streams) {
+  return streams.stdin.isTTY === true && streams.stdout.isTTY === true && streams.stderr.isTTY === true;
+}
+// FU e045bc4b: uninstall removes Marrow's hooks, so it needs the same owner terminal as control disable.
+const UNINSTALL_NOT_OWNER_TERMINAL = 'uninstall was refused: removing Marrow needs the account owner at their own terminal (stdin, stdout and stderr all a terminal). --yes is a typo guard, not proof of the owner. Next step: run npx @getmarrow/install uninstall yourself in a terminal. No state was changed.';
+function assertUninstallOwnerTerminal(terminal) {
+  if (!isOwnerTerminal(ownerTerminalStreams(terminal))) throw new Error(UNINSTALL_NOT_OWNER_TERMINAL);
+}
 async function confirmOwnerDisable(options = {}) {
-  const terminal = options.terminal || {};
-  const streams = { stdin: terminal.stdin || process.stdin, stdout: terminal.stdout || process.stdout, stderr: terminal.stderr || process.stderr };
-  if (streams.stdin.isTTY !== true || streams.stdout.isTTY !== true || streams.stderr.isTTY !== true) throw new Error(NOT_OWNER_TERMINAL);
+  const streams = ownerTerminalStreams(options.terminal);
+  if (!isOwnerTerminal(streams)) throw new Error(NOT_OWNER_TERMINAL);
   const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
   streams.stderr.write(`Turning Marrow local control off lets agents on this machine act without Marrow holds. Only the account owner should do this.\nTo confirm, type ${code} and press Enter (anything else cancels): `);
   const typed = await readOneLine(streams.stdin, Number.isFinite(options.confirmTimeoutMs) ? options.confirmTimeoutMs : CONFIRM_TIMEOUT_MS);
@@ -163,4 +176,4 @@ async function runControlCli(argv, options = {}) {
   return result;
 }
 
-module.exports = { CONTROL_STATE_VERSION, CONTROL_STATE_DIRECTORY, CONTROL_STATE_FILENAME, CONTROL_CHANGED_BY, CONTROL_MAX_BYTES, CONTROL_BYPASS_ACTION, CONTROL_BYPASS_LEDGER_FILENAME, UnsafeControlStateError, readLocalControlState, writeLocalControlState, evidence, bestEffortLifecycle, persistBypassReceipt, recordGovernedBypass, runControlCli };
+module.exports = { CONTROL_STATE_VERSION, CONTROL_STATE_DIRECTORY, CONTROL_STATE_FILENAME, CONTROL_CHANGED_BY, CONTROL_MAX_BYTES, CONTROL_BYPASS_ACTION, CONTROL_BYPASS_LEDGER_FILENAME, UnsafeControlStateError, readLocalControlState, writeLocalControlState, evidence, bestEffortLifecycle, persistBypassReceipt, recordGovernedBypass, runControlCli, UNINSTALL_NOT_OWNER_TERMINAL, assertUninstallOwnerTerminal };

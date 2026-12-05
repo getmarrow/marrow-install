@@ -317,15 +317,16 @@ test('A15 update from a subfolder refuses and points at --cwd <home>', (t) => {
 });
 test('A15 uninstall from a subfolder names the home install and the exact command, and removes nothing', (t) => {
   const { w, sub, before } = homeInstall(t);
+  // uninstall needs the owner terminal (0.1.84): stdin, stdout and stderr all claim a terminal here.
   for (const args of [['uninstall'], ['uninstall', '--yes']]) {
-    const result = run(w, args, { cwd: sub });
+    const result = run(w, args, { cwd: sub, tty: 'all' });
     assert.equal(result.code, 0, result.out);
     assert.ok(result.out.includes(`uninstall --cwd ${w.home}`), result.out);
     assert.match(result.out, /installed for your user account/);
   }
   // `uninstall --yes` leaves an empty controller lock folder for its own root, as on BASE; no file is touched.
   assert.deepEqual(Object.fromEntries(Object.entries(files(w.home)).filter(([name]) => !name.startsWith(path.join('.marrow', 'controllers')))), before);
-  const direct = run(w, ['uninstall', '--yes', '--cwd', w.home], { cwd: sub });
+  const direct = run(w, ['uninstall', '--yes', '--cwd', w.home], { cwd: sub, tty: 'all' });
   assert.equal(direct.code, 0, direct.out);
   assert.match(direct.out, /Marrow entries removed/, 'the pointed-at command still removes the home install');
   assert.ok(!/marrow/i.test(fs.readFileSync(path.join(w.home, '.mcp.json'), 'utf8')));
@@ -375,7 +376,7 @@ test('A18/CREDENTIAL_STORES refused runs read no store; other runs read only wha
     return { code, all: opened.length, stores: opened.filter(([, , id]) => names.has(id)).map(([, , id]) => names.get(id)) };
   };
   for (const [args, cwd] of [[['--dry-run'], sub], [[...WRITE, '--cwd', w.home], w.home], [['--dry-run'], w.home], [['update'], sub], [['uninstall'], sub], [['doctor'], sub]]) {
-    const seen = storeReads(args, cwd);
+    const seen = storeReads(args, cwd, args[0] === 'uninstall' ? { tty: 'all' } : undefined);
     assert.ok(seen.all > 10, `${args.join(' ')}: the trace saw the run`);
     assert.deepEqual(seen.stores.filter((store) => !BASE_READS.has(store)), [], `${args.join(' ')}: a store BASE never reads was opened`);
   }

@@ -3,7 +3,8 @@
 // none of these variables itself, so no environment value can stand in for consent in a real run.
 //   HOMEROOT_PASSWD_HOME  the passwd home os.userInfo() reports ('throw' makes it throw, as with no passwd entry)
 //   HOMEROOT_OS_HOMEDIR   what os.homedir() returns (the fallback when HOME and USERPROFILE are unset)
-//   HOMEROOT_TTY          both | stdin | stdout: the streams that claim to be a terminal (an answer arrives on a pipe)
+//   HOMEROOT_TTY          both | stdin | stdout | all: the streams that claim to be a terminal (an answer arrives on a pipe);
+//                         all = stdin, stdout and stderr, the owner terminal `control disable` and `uninstall` need
 //   HOMEROOT_TRACE        file that gets one line per fs call: `<op> <path> <dev>:<ino>` (opens, reads and metadata probes)
 const fs = require('node:fs');
 const os = require('node:os');
@@ -19,8 +20,9 @@ if (passwd !== undefined) {
 }
 if (homedir !== undefined) os.homedir = () => homedir;
 if (tty) {
-  if (tty === 'both' || tty === 'stdin') process.stdin.isTTY = true;
-  if (tty === 'both' || tty === 'stdout') process.stdout.isTTY = true;
+  if (tty === 'both' || tty === 'stdin' || tty === 'all') process.stdin.isTTY = true;
+  if (tty === 'both' || tty === 'stdout' || tty === 'all') process.stdout.isTTY = true;
+  if (tty === 'all') process.stderr.isTTY = true;
 }
 if (trace) {
   const { statSync, appendFileSync } = fs;

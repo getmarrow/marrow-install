@@ -652,11 +652,14 @@ test('uninstall keeps edited Marrow files, custom marrow servers and the owner\'
     fs.mkdirSync(path.join(ws.root, '.marrow'), { recursive: true });
     fs.writeFileSync(path.join(ws.root, '.marrow', 'passive-runtime.mjs'), '// generated\n');
     const env = { PATH: process.env.PATH, HOME: ws.home };
-    const preview = spawnSync(process.execPath, [BIN, 'uninstall', '--cwd', ws.root], { env, encoding: 'utf8' });
+    // uninstall needs the owner terminal (0.1.84): the test preload makes stdin, stdout and stderr claim a terminal.
+    const ownerTerminal = { env: { ...env, HOMEROOT_TTY: 'all' }, encoding: 'utf8' };
+    const TERMINAL = ['--require', path.join(__dirname, 'support', 'homeroot-preload.cjs')];
+    const preview = spawnSync(process.execPath, [...TERMINAL, BIN, 'uninstall', '--cwd', ws.root], ownerTerminal);
     assert.equal(preview.status, 0, preview.stderr);
     assert.match(preview.stdout, /^Marrow uninstall \(preview\): \d+ Marrow entries to remove\./);
     assert.match(preview.stdout, /Run npx @getmarrow\/install uninstall --yes/);
-    const applied = spawnSync(process.execPath, [BIN, 'uninstall', '--yes', '--no-controller', '--cwd', ws.root], { env, encoding: 'utf8' });
+    const applied = spawnSync(process.execPath, [...TERMINAL, BIN, 'uninstall', '--yes', '--no-controller', '--cwd', ws.root], ownerTerminal);
     assert.equal(applied.status, 0, applied.stderr);
     const output = `${preview.stdout}${applied.stdout}${applied.stderr}`;
     assert.match(applied.stdout, /\.clinerules\/hooks\/PreToolUse: left unchanged \(edited after Marrow wrote it\)/);

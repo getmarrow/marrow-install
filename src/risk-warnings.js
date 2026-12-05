@@ -10,7 +10,14 @@ const SETTINGS_FILES = [
   { scope: 'user', label: '~/.claude/settings.json' },
   { scope: 'project', label: '.claude/settings.json' },
   { scope: 'local', label: '.claude/settings.local.json' },
+  { scope: 'managed', label: null },
 ];
+// FU-5: the managed (admin) settings file Claude Code reads on each platform; its label is its full path.
+function managedSettingsPath(platform = process.platform, env = process.env) {
+  if (platform === 'win32') return path.win32.join(env.ProgramData || 'C:\\ProgramData', 'ClaudeCode', 'managed-settings.json');
+  if (platform === 'darwin') return '/Library/Application Support/ClaudeCode/managed-settings.json';
+  return '/etc/claude-code/managed-settings.json';
+}
 // Claude Code's three spellings of "every Bash command": the bare tool name, Bash(*) and the older Bash(:*).
 const BLANKET_BASH_RULE = /^Bash\s*(?:\(\s*(?:\*{1,2}|:\*|\*:\*)?\s*\))?$/;
 const HOOKS_OFF_VALUE = /^(?:false|0|off|no)$/i;
@@ -34,8 +41,12 @@ function readSettingsFile(file) {
   if (stat.size > SETTINGS_MAX_BYTES) return { state: 'too_large' };
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return { state: 'unreadable' }; }
+  // FU-7: one leading byte-order mark is dropped, and an empty or JSON-whitespace-only file is {} (as the installer's
+  // own parser reads it). Only JSON whitespace counts: String.trim would also eat a second mark or other spaces.
+  const text = raw.startsWith('﻿') ? raw.slice(1) : raw;
+  if (/^[ \t\r\n]*$/.test(text)) return { state: 'read', value: {} };
   let value;
-  try { value = JSON.parse(raw); } catch { return { state: 'invalid' }; }
+  try { value = JSON.parse(text); } catch { return { state: 'invalid' }; }
   return plain(value) ? { state: 'read', value } : { state: 'invalid' };
 }
 
@@ -43,6 +54,12 @@ function hasBlanketBashAllow(settings) {
   const permissions = own(settings, 'permissions') && plain(settings.permissions) ? settings.permissions : null;
   const allow = permissions && own(permissions, 'allow') ? permissions.allow : null;
   return Array.isArray(allow) && allow.some((rule) => typeof rule === 'string' && BLANKET_BASH_RULE.test(rule.trim()));
+}
+
+// Exactly permissions.defaultMode "bypassPermissions": Claude Code then skips its own permission prompts.
+function bypassesPermissions(settings) {
+  const permissions = own(settings, 'permissions') && plain(settings.permissions) ? settings.permissions : null;
+  return Boolean(permissions && own(permissions, 'defaultMode') && permissions.defaultMode === 'bypassPermissions');
 }
 
 function turnsHooksOff(value) {
@@ -54,23 +71,29 @@ function envBlockTurnsHooksOff(settings) {
   return Boolean(env && own(env, 'MARROW_AUTO_HOOK') && turnsHooksOff(env.MARROW_AUTO_HOOK));
 }
 
-// The facts doctor and setup report from the three Claude Code settings files. `userHooks` (optional) turns
-// the parsed user-level settings into counts; the parsed settings themselves never leave this function.
-function claudeSettingsFacts({ home, root, userHooks }) {
-  const where = { user: path.join(home, '.claude', 'settings.json'), project: path.join(root, '.claude', 'settings.json'), local: path.join(root, '.claude', 'settings.local.json') };
+// The facts doctor and setup report from the Claude Code settings files (user, project, local and the managed file).
+// `userHooks` (optional) turns the parsed user-level settings into counts; the parsed settings themselves never leave
+// this function. `managedPath` is a test seam for the managed file (default: its platform path).
+function claudeSettingsFacts({ home, root, userHooks, managedPath }) {
+  const managed = typeof managedPath === 'string' && managedPath ? managedPath : managedSettingsPath();
+  const where = { user: path.join(home, '.claude', 'settings.json'), project: path.join(root, '.claude', 'settings.json'), local: path.join(root, '.claude', 'settings.local.json'), managed };
   const files = [];
   const blanketBashAllow = [];
   const autoHookOffIn = [];
+  const bypassPermissionsIn = [];
   let userHookCounts = null;
-  for (const { scope, label } of SETTINGS_FILES) {
+  for (const { scope, label: fixedLabel } of SETTINGS_FILES) {
+    const label = fixedLabel || where[scope];
     const read = readSettingsFile(where[scope]);
-    files.push({ label, state: read.state });
+    // Most machines have no managed file: it is listed only when it is there (read, or not readable).
+    if (scope !== 'managed' || read.state !== 'missing') files.push({ label, state: read.state });
     if (scope === 'user' && typeof userHooks === 'function') userHookCounts = read.state === 'read' ? { state: 'read', ...userHooks(read.value) } : { state: read.state };
     if (read.state !== 'read') continue;
     if (hasBlanketBashAllow(read.value)) blanketBashAllow.push(label);
     if (envBlockTurnsHooksOff(read.value)) autoHookOffIn.push(label);
+    if (bypassesPermissions(read.value)) bypassPermissionsIn.push(label);
   }
-  return { files, blanket_bash_allow: blanketBashAllow, auto_hook_off_in: autoHookOffIn, user_hooks: userHookCounts };
+  return { files, blanket_bash_allow: blanketBashAllow, auto_hook_off_in: autoHookOffIn, bypass_permissions_in: bypassPermissionsIn, user_hooks: userHookCounts };
 }
 
 // `env` is the process environment (read for one name); `keyPresent` is the resolved key (shell or owner env
@@ -95,10 +118,14 @@ function riskWarnings({ settings, env, keyPresent, localControl, selfTest, agent
   if (settings && settings.blanket_bash_allow.length) {
     add('blanket_bash_allow', `${BLANKET_BASH_TEXT} Found in: ${settings.blanket_bash_allow.join(', ')}.`);
   }
+  if (settings && Array.isArray(settings.bypass_permissions_in) && settings.bypass_permissions_in.length) {
+    const labels = settings.bypass_permissions_in;
+    add('bypass_permissions_mode', `Claude Code's permission mode is bypassPermissions in ${labels.join(', ')}: Claude Code runs tools without its own permission prompts, so an action Marrow holds for your approval may get no dialog on this host. Remove defaultMode from the permissions block of ${labels.length > 1 ? 'each file' : 'that file'} (a managed-settings.json needs admin rights to edit), then restart Claude Code.`);
+  }
   const unchecked = settings && Array.isArray(settings.files) ? settings.files.filter((file) => file.state !== 'read' && file.state !== 'missing') : [];
   if (unchecked.length) {
     const named = unchecked.map((file) => `${file.label} (${UNCHECKED_STATE_WORDS[file.state] || UNCHECKED_STATE_WORDS.unreadable})`).join(', ');
-    add('settings_unreadable', `Marrow could not check ${named} for a blanket Bash allow or MARROW_AUTO_HOOK set to off, so a risky setting there would not show in this report, and Claude Code may still use ${unchecked.length > 1 ? 'those files' : 'that file'}. Make ${unchecked.length > 1 ? 'each' : 'the'} file a valid JSON object of at most 1 MiB, or remove it, then run npx @getmarrow/install doctor again.`);
+    add('settings_unreadable', `Marrow could not check ${named} for a blanket Bash allow, a permission mode that skips every prompt or MARROW_AUTO_HOOK set to off, so a risky setting there would not show in this report, and Claude Code may still use ${unchecked.length > 1 ? 'those files' : 'that file'}. Make ${unchecked.length > 1 ? 'each' : 'the'} file a valid JSON object of at most 1 MiB, or remove it, then run npx @getmarrow/install doctor again.`);
   }
   if (selfTest && selfTest.key_binding === 'unbound') {
     const id = typeof agentId === 'string' && SAFE_AGENT_ID.test(agentId) ? `agent "${agentId}"` : 'this agent';
@@ -107,4 +134,4 @@ function riskWarnings({ settings, env, keyPresent, localControl, selfTest, agent
   return found;
 }
 
-module.exports = { SETTINGS_MAX_BYTES, SETTINGS_FILES, BLANKET_BASH_TEXT, SAFE_AGENT_ID, readSettingsFile, claudeSettingsFacts, riskWarnings };
+module.exports = { SETTINGS_MAX_BYTES, SETTINGS_FILES, BLANKET_BASH_TEXT, SAFE_AGENT_ID, managedSettingsPath, readSettingsFile, claudeSettingsFacts, riskWarnings };

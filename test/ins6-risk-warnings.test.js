@@ -187,7 +187,8 @@ const UNREADABLE_CASES = [
   ['oversized (over 1 MiB)', 'too_large', 'over 1 MiB, not read', ALL_SCOPES, (file, marker) => put(file, `{"permissions":{"allow":["Bash"]},"pad":"${marker}${'x'.repeat(1_100_000)}"}`)],
   ['a directory', 'unreadable', 'cannot be read', ['user', 'local'], (file) => fs.mkdirSync(file, { recursive: true })],
   ['not an object (array)', 'invalid', 'not a JSON object', ['user', 'local'], (file, marker) => put(file, `["Bash","${marker}"]`)],
-  ['a byte-order mark before the object', 'invalid', 'not a JSON object', ALL_SCOPES, (file, marker) => put(file, `\ufeff{"permissions":{"allow":["Bash"]},"note":"${marker}"}`)],
+  // FU-7 (0.1.84): ONE leading byte-order mark is read (test/ins0184-settings-bom.test.js); two still warn.
+  ['two byte-order marks before the object', 'invalid', 'not a JSON object', ALL_SCOPES, (file, marker) => put(file, `\ufeff\ufeff{"permissions":{"allow":["Bash"]},"note":"${marker}"}`)],
 ];
 for (const [what, state, word, scopes, make] of UNREADABLE_CASES) {
   for (const scope of scopes) {
