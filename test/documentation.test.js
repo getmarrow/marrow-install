@@ -158,8 +158,8 @@ test('README: the Codex text is in the Codex and Cursor section, exact, and not 
   }
   // The code facts the Codex text stated (no README text needed): matcher, pin, own-tool names, the label clean-up, the Cursor guard.
   assert.equal(installer.CODEX_NATIVE_HOOK_MATCHER, '*');
-  assert.equal(PINS.MCP_ADAPTER_VERSION, '3.9.120');
-  assert.equal(PINS.MCP_ADAPTER_SOURCE_SHA.startsWith('be05cff9'), true);
+  assert.equal(PINS.MCP_ADAPTER_VERSION, '3.9.121');
+  assert.equal(PINS.MCP_ADAPTER_SOURCE_SHA.startsWith('45063061'), true);
   assert.equal(own.MARROW_OWN_TOOL_NAMES.length, 58);
   assert.equal(own.cursorOwnToolGuardCondition, undefined);
   const codexLabelOf = (server, tool) => {
@@ -185,7 +185,7 @@ test('README: the Codex text is in the Codex and Cursor section, exact, and not 
   assert.match(next, /v0\.1\.70 wrote uses look-ahead, which Codex rejects/);
   assert.match(next, /npx @getmarrow\/install@latest update/);
   // 2. The pin the text names is the pin in src/pins.js.
-  assert.match(next, /`@getmarrow\/mcp` 3\.9\.120 \(built from marrow-mcp `be05cff9`/);
+  assert.match(next, /`@getmarrow\/mcp` 3\.9\.121 \(built from marrow-mcp `45063061`/);
   // 3. Own tools are skipped only with proof: exact label, the module's 58 names, the proven forms, the never forms.
   assert.match(next, /skipped only when the configuration proves the server/);
   assert.match(next, /exactly `mcp__marrow__<name>`/);

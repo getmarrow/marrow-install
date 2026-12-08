@@ -2,6 +2,16 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.86
+
+v0.1.86. The MCP pin: v0.1.86 installs MCP `3.9.121` (source `450630610bc2f5ab7a45d6f360a1870492468590`, packed integrity `sha512-mrVk6FfF/uVN9iMoNKEeOm3zV9ugzC32Lwsq3fnRxcC3728ZTMj/1ODSHp99LI2IFqWjlg9p4TFGPGqmWGdoDw==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
+
+- **MCP 3.9.121, SDK 3.8.1 unchanged.** The hooks this installer writes come from `@getmarrow/mcp` 3.9.121, which uses `@getmarrow/sdk` 3.8.1. What changed in the MCP is in the 3.9.121 entry of the [MCP CHANGELOG](https://github.com/getmarrow/marrow-mcp/blob/master/CHANGELOG.md).
+- **72.6% smaller passive instructions block (`AGENTS.md` / `.cursor/rules/marrow.mdc`).** Slimmed `passiveInstructions()` from 4,281 bytes to 1,173 bytes (with host approvals; 3,679 → 1,012 bytes without), removing the duplicate 7-host disclaimer and stale Claude `.claude` claim, adding Antigravity CLI config paths (`~/.gemini/config/hooks.json`, `~/.gemini/config/mcp_config.json`), and preserving all core safety, quiet-on-low-risk, honest-savings, approval, and closeout rules.
+- **Faster `doctor --self-test` and `activate`.** The isolated loop-guard self-test now prefers the integrity-verified local MCP runtime (`~/.marrow/runtime/mcp/<ver>/node_modules/@getmarrow/mcp/dist/cli.js`) instead of spawning `npx` on PATH when installed, and `runSelfTest()` parallelizes the four independent read-only checks (`status`, `context`, `agent-performance`, `value/proof`) with `Promise.all`.
+- **Deduplicated supported harness catalog.** `localSupportedHarnesses()` is now derived directly from `HARNESS_CAPABILITY_REGISTRY`, aligning `codex`, `gemini`, `grok`, and adding `antigravity` as `native_hooks`.
+- **Fixed npm README hero image.** Replaced the unpackaged relative `assets/readme-hero.gif` link in `README.md` with the raw GitHub URL so it renders cleanly on npmjs.com.
+
 ## v0.1.85
 
 v0.1.85. The MCP pin: v0.1.85 installs MCP `3.9.120` (source `be05cff94bbd4fd8694984b2b80f4a6c5fae27ce`, packed integrity `sha512-j+5e1fjPgl6leWaWcv9pmJzU2p/IwkRREp54mAriELUG2d3JicqkIubVY5/+lUheg4iBPTZPGY/CFKhzeVFK+g==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).

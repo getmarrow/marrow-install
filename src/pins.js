@@ -2,19 +2,19 @@
 // This is the only place they are set: a release changes the MCP version, source SHA and
 // integrity here together (and the SDK pair together), and the tests read them from here.
 //
-// The MCP pin is @getmarrow/mcp 3.9.120, the release commit marrow-mcp be05cff9. The integrity is the
-// sha512 of that release's packed tarball (verified against published @getmarrow/mcp@3.9.120 on npm),
-// and the source SHA is the release commit. The nine files in test/fixtures/mcp-3.9.120 are
+// The MCP pin is @getmarrow/mcp 3.9.121, the release commit marrow-mcp 45063061. The integrity is the
+// sha512 of that release's packed tarball (verified against published @getmarrow/mcp@3.9.121 on npm),
+// and the source SHA is the release commit. The nine files in test/fixtures/mcp-3.9.121 are
 // dist/ of the same tarball, byte for byte, and MANIFEST.json there records them. The SDK pin is
 // @getmarrow/sdk 3.8.1, whose packed tarball the MCP release's lockfile and exact dependency also name.
 // THE RELEASE CHAIN MUST RE-VERIFY THIS PIN
-// AGAINST THE PUBLISHED @getmarrow/mcp@3.9.120 TARBALL BEFORE THIS INSTALLER IS PUBLISHED, and
+// AGAINST THE PUBLISHED @getmarrow/mcp@3.9.121 TARBALL BEFORE THIS INSTALLER IS PUBLISHED, and
 // change the source SHA and integrity here if the published tarball differs. The same goes for the
 // published @getmarrow/sdk@3.8.1 tarball and SDK_ADAPTER_INTEGRITY.
 module.exports = Object.freeze({
-  MCP_ADAPTER_VERSION: '3.9.120',
-  MCP_ADAPTER_SOURCE_SHA: 'be05cff94bbd4fd8694984b2b80f4a6c5fae27ce',
-  MCP_ADAPTER_INTEGRITY: 'sha512-j+5e1fjPgl6leWaWcv9pmJzU2p/IwkRREp54mAriELUG2d3JicqkIubVY5/+lUheg4iBPTZPGY/CFKhzeVFK+g==',
+  MCP_ADAPTER_VERSION: '3.9.121',
+  MCP_ADAPTER_SOURCE_SHA: '450630610bc2f5ab7a45d6f360a1870492468590',
+  MCP_ADAPTER_INTEGRITY: 'sha512-mrVk6FfF/uVN9iMoNKEeOm3zV9ugzC32Lwsq3fnRxcC3728ZTMj/1ODSHp99LI2IFqWjlg9p4TFGPGqmWGdoDw==',
   // The first MCP version that ships the host-approval hook entrypoints
   // (claude-permission-request-hook, cursor-context-hook, gemini-context-hook) and reads Cursor's
   // shell/MCP execution events and Gemini's BeforeAgent prompt. The installer writes the

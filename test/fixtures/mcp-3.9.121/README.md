@@ -1,7 +1,7 @@
 The own-tool and server-identity decision of the pinned MCP, vendored so the tests run the real hook logic.
 
-These nine files are `dist/` of `@getmarrow/mcp` 3.9.120 (marrow-mcp
-`be05cff94bbd4fd8694984b2b80f4a6c5fae27ce`; the packed tarball's integrity is `MCP_ADAPTER_INTEGRITY`
+These nine files are `dist/` of `@getmarrow/mcp` 3.9.121 (marrow-mcp
+`450630610bc2f5ab7a45d6f360a1870492468590`; the packed tarball's integrity is `MCP_ADAPTER_INTEGRITY`
 in `src/pins.js`), byte for byte: `own-server-identity.js` (the Codex and Cursor server proof,
 `isOfficialMarrowMcpEventOnHost`, the npm project-config rule, `INSTALLER_RUNTIME_CORE_SHA256`),
 `own-tool.js` (the label rule) and what they require (`redact.js` requires `key-class.js`, new in 3.9.109). `test/own-tool-matchers.test.js` pins each file
