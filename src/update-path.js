@@ -196,8 +196,13 @@ function findClaude(env) {
 
 function writeAtomic(file, text) {
   fs.accessSync(file, fs.constants.W_OK);
-  const temp = `${file}.marrow-update-${process.pid}.tmp`;
-  fs.writeFileSync(temp, text, { mode: fs.statSync(file).mode & 0o777, flag: 'wx' });
+  const dir = path.dirname(file);
+  const prefix = `${path.basename(file)}.marrow-update-`;
+  if (fs.readdirSync(dir).some((entry) => entry.startsWith(prefix) && entry.endsWith('.tmp'))) {
+    throw new Error('leftover update temp file present');
+  }
+  const temp = `${file}.marrow-update-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(temp, text, { mode: fs.statSync(file).mode & 0o777 & ~0o022, flag: 'wx' });
   try {
     fs.renameSync(temp, file);
   } catch (error) {

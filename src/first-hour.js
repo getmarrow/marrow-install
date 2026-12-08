@@ -56,6 +56,12 @@ function harnessReloadPlan(detection = {}, changes = []) {
       restart: 'Start a new Codex session, then review the repository hooks with /hooks before treating them as trusted or live.',
     });
   }
+  if (detection.antigravity && !detection.windowsHooksSkipped) {
+    clients.push({
+      client: 'antigravity',
+      restart: 'Restart Antigravity CLI so native hooks and MCP config load.',
+    });
+  }
   if (detection.hermes && (changes || []).some((change) => change?.applied && /Hermes/.test(String(change.label || '')))) {
     clients.push({
       client: 'hermes',
@@ -133,6 +139,14 @@ function firstCapturePath(detection = {}) {
       capability_level: 'native_hooks',
       command: null,
       instruction: 'After restart and /hooks inspection, Grok uses global native pre-action, result, failure-result, and one nonblocking Stop closeout hook. Hooks remain user-toggleable, MCP tools stay on demand, and configuration does not verify observed runtime coverage. The governed runner remains an explicit bounded fallback.',
+    };
+  }
+  if (detection.antigravity && !detection.windowsHooksSkipped) {
+    return {
+      client: 'antigravity',
+      capability_level: 'native_hooks',
+      command: null,
+      instruction: 'After restart, Antigravity CLI uses native PreToolUse, PostToolUse, and Stop hooks alongside its MCP configuration. MCP tools remain on demand, and configuration does not verify observed runtime coverage.',
     };
   }
   if (detection.hermes) {

@@ -772,6 +772,10 @@ test('0.1.68 install: doctor reports the old matchers as needing repair; repair 
     for (const relative of ['.claude/settings.json', '.codex/hooks.json', '.cursor/hooks.json', '.gemini/settings.json', '.windsurf/hooks.json']) {
       assert.deepEqual(readJson(wsPath(ws, relative)), owner[relative], relative);
     }
+    // Project-scoped uninstall must not delete user-wide ~/.grok/hooks/marrow.json; global uninstall removes it.
+    assert.equal(fs.existsSync(path.join(ws.home, '.grok', 'hooks', 'marrow.json')), true);
+    const globalResult = await installer.uninstall({ cwd: ws.root, home: ws.home, yes: true, global: true, controller: false });
+    assert.equal(globalResult.uninstall.applied, true);
     assert.equal(fs.existsSync(path.join(ws.home, '.grok', 'hooks', 'marrow.json')), false);
   } finally {
     ws.cleanup();

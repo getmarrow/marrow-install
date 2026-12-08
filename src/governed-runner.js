@@ -27,7 +27,9 @@ const {
   HARNESS_CAPABILITY_REGISTRY,
   applyPlan,
   buildPlan,
+  detectAntigravityCli,
   detectEnvironment,
+  detectGeminiCli,
   detectedClient,
   localControllerAgentId,
   maintenanceMcpRuntime,
@@ -3799,7 +3801,8 @@ function detectHarnesses(cwd = process.cwd()) {
     { name: 'OpenCode', command: 'opencode', detected: fs.existsSync(path.join(cwd, 'opencode.json')) || fs.existsSync(path.join(os.homedir(), '.opencode')) },
     { name: 'Hermes Agent', command: 'hermes', detected: fs.existsSync(path.join(cwd, 'hermes.json')) || fs.existsSync(path.join(cwd, '.hermes')) || fs.existsSync(path.join(os.homedir(), '.hermes')) || fs.existsSync(path.join(os.homedir(), '.hermes-agent')) },
     { name: 'OpenClaw', command: 'openclaw agent', detected: fs.existsSync(path.join(os.homedir(), '.openclaw')) },
-    { name: 'Gemini CLI', command: 'gemini', detected: fs.existsSync(path.join(cwd, '.gemini')) || fs.existsSync(path.join(os.homedir(), '.gemini')) },
+    { name: 'Gemini CLI', command: 'gemini', detected: detectGeminiCli(cwd, process.env) || detectGeminiCli(os.homedir(), process.env) },
+    { name: 'Antigravity CLI', command: 'agy', detected: detectAntigravityCli(cwd, os.homedir(), process.env) },
     { name: 'Grok CLI', command: 'grok', detected: fs.existsSync(path.join(cwd, '.grok')) || fs.existsSync(path.join(os.homedir(), '.grok')) },
     { name: 'DeepSeek', command: 'deepseek', detected: fs.existsSync(path.join(cwd, '.deepseek')) || fs.existsSync(path.join(os.homedir(), '.deepseek')) },
     { name: 'Qwen', command: 'qwen', detected: fs.existsSync(path.join(cwd, '.qwen')) || fs.existsSync(path.join(os.homedir(), '.qwen')) },
@@ -4307,12 +4310,13 @@ async function runSetupSelfTest(options, input, output) {
   const binPath = path.resolve(__dirname, '..', 'bin', 'marrow-install.js');
   output.write('\x1b[2J\x1b[HRunning Marrow passive setup and self-test...\n\n');
   if (input.setRawMode) input.setRawMode(false);
-  const result = await runChild([process.execPath, binPath, '--yes'], {
+  const childEnv = {
     ...process.env,
     MARROW_API_KEY: options.apiKey,
     MARROW_BASE_URL: options.baseUrl,
-    MARROW_FLEET_AGENT_ID: options.agentId,
-  });
+  };
+  if (options.agentId) childEnv.MARROW_FLEET_AGENT_ID = options.agentId;
+  const result = await runChild([process.execPath, binPath, '--yes'], childEnv);
   output.write('\nPress any key to return to Marrow Governed Setup.');
   if (input.setRawMode) input.setRawMode(true);
   await waitForAnyKey(input);

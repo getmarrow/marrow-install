@@ -400,6 +400,8 @@ test('uninstall keeps owner hooks that only mention marrow, and an owner Grok fi
     assert.deepEqual(readJson(path.join(ws.root, '.gemini', 'settings.json')).hooks.BeforeTool, [{ matcher: 'write_file', hooks: [{ name: 'owner-marrow-audit', type: 'command', command: 'printf audit' }] }]);
     assert.deepEqual(readJson(cursorPath).hooks, { beforeShellExecution: [{ command: './scripts/marrow-report.sh' }], beforeMCPExecution: [{ command: 'node -e "marrow"' }] });
     const grokPath = path.join(ws.home, '.grok', 'hooks', 'marrow.json');
+    assert.equal(fs.existsSync(grokPath), true, 'project-scoped uninstall leaves global Grok file untouched');
+    await installer.uninstall({ cwd: ws.root, home: ws.home, yes: true, global: true, controller: false });
     assert.equal(fs.existsSync(grokPath), true, 'a Grok file that still holds the owner\'s hooks is kept');
     assert.deepEqual(readJson(grokPath).hooks.PreToolUse, [{ matcher: 'run_terminal_command', hooks: [{ type: 'command', command: 'owner-grok-check', timeout: 3 }] }]);
   } finally {
@@ -628,6 +630,10 @@ test('uninstall after an upgrade removes only Marrow entries and returns the own
     for (const owned of ['.clinerules/hooks/PreToolUse', '.clinerules/hooks/PostToolUse', '.clinerules/hooks/TaskCancel', '.cursor/rules/marrow.mdc']) {
       assert.equal(fs.existsSync(path.join(ws.root, owned)), false, owned);
     }
+    // Project-scoped uninstall must not delete user-wide ~/.grok/hooks/marrow.json; global uninstall removes it.
+    assert.equal(fs.existsSync(path.join(ws.home, '.grok', 'hooks', 'marrow.json')), true);
+    const globalResult = await installer.uninstall({ cwd: ws.root, home: ws.home, yes: true, global: true, controller: false });
+    assert.equal(globalResult.uninstall.applied, true);
     assert.equal(fs.existsSync(path.join(ws.home, '.grok', 'hooks', 'marrow.json')), false);
     for (const relative of ['package.json', 'CLAUDE.md', '.codex/config.toml']) assert.equal(fs.existsSync(path.join(ws.root, relative)), true, relative);
     const again = await installer.uninstall({ cwd: ws.root, home: ws.home, yes: true, controller: false });

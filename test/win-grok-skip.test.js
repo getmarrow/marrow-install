@@ -464,15 +464,15 @@ test('abuse: a Grok hook file already on a win32 machine is neither rewritten, c
     const changes = applyPlan(buildPlan(win, { mode: 'mcp' }), WRITE);
     assert.equal(fs.readFileSync(p.grokFile, 'utf8'), before, 'an existing file is left byte for byte');
     assert.equal(changes.some((change) => /grok/i.test(change.label)), false);
-    // Uninstall on win32: explicit skip with the same reason, file untouched, nothing thrown.
-    const report = await withPlatform('win32', () => uninstall({ cwd: p.root, home: p.home, yes: true, controller: false }));
+    // Uninstall on win32 (global scope): explicit skip with the same reason, file untouched, nothing thrown.
+    const report = await withPlatform('win32', () => uninstall({ cwd: p.root, home: p.home, yes: true, global: true, controller: false }));
     const grok = report.uninstall.changes.find((change) => change.label === 'Grok hooks');
     assert.equal(grok.action, 'skipped');
     assert.equal(grok.reason, REASON);
     assert.equal(grok.applied, false);
     assert.equal(fs.readFileSync(p.grokFile, 'utf8'), before);
-    // Same uninstall on POSIX removes it, as at base.
-    const posix = await uninstall({ cwd: p.root, home: p.home, yes: true, controller: false });
+    // Same global uninstall on POSIX removes it, as at base.
+    const posix = await uninstall({ cwd: p.root, home: p.home, yes: true, global: true, controller: false });
     assert.equal(posix.uninstall.changes.find((change) => change.label === 'Grok hooks').action, 'delete_file');
     assert.equal(fs.existsSync(p.grokFile), false);
   } finally {

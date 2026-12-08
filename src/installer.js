@@ -401,6 +401,9 @@ const GEMINI_SESSION_END_HOOK_COMMAND = `sh -c '${GEMINI_SESSION_END_ENTRYPOINT}
 const GROK_CONTEXT_HOOK_COMMAND = `npx -y --package=${MCP_PACKAGE_SPEC} marrow-mcp grok-context-hook`;
 const GROK_ACTION_RESULT_HOOK_COMMAND = `npx -y --package=${MCP_PACKAGE_SPEC} marrow-mcp grok-hook`;
 const GROK_SESSION_END_HOOK_COMMAND = `npx -y --package=${MCP_PACKAGE_SPEC} marrow-mcp grok-session-hook`;
+const ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND = `npx -y --package=${MCP_PACKAGE_SPEC} marrow-mcp antigravity-pre-action-hook`;
+const ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND = `npx -y --package=${MCP_PACKAGE_SPEC} marrow-mcp antigravity-hook`;
+const ANTIGRAVITY_SESSION_END_HOOK_COMMAND = `npx -y --package=${MCP_PACKAGE_SPEC} marrow-mcp antigravity-session-hook`;
 const GROK_FIXED_DENIAL = 'Marrow blocked this protected action.';
 const GROK_LAUNCH_FAILURE = 'Marrow governance adapter was unavailable; this action is blocked.';
 const GROK_PRE_ACTION_GUARD_SOURCE = [
@@ -441,7 +444,7 @@ const CODEX_SESSION_TIMEOUT_SECONDS = 3;
 const GEMINI_HOOK_TIMEOUT_MS = 5000;
 const GEMINI_CLOSEOUT_TIMEOUT_MS = 3000;
 const NATIVE_EXPECTED_HOOKS = ['prompt', 'pre_action', 'action_result', 'session_end'];
-const SOURCE_CLIENTS = new Set(['claude-code', 'cursor', 'composer', 'windsurf', 'openclaw', 'codex', 'gemini', 'grok', 'deepseek', 'qwen', 'kimi', 'minimax', 'cline', 'opencode', 'hermes', 'glm', 'mcp', 'ci', 'custom', 'unknown']);
+const SOURCE_CLIENTS = new Set(['claude-code', 'cursor', 'composer', 'windsurf', 'openclaw', 'codex', 'gemini', 'grok', 'antigravity', 'deepseek', 'qwen', 'kimi', 'minimax', 'cline', 'opencode', 'hermes', 'glm', 'mcp', 'ci', 'custom', 'unknown']);
 const TOOL_PROFILES = new Set(['primary', 'core', 'full']);
 const TOOL_PROFILE_EXPECTED_COUNTS = Object.freeze({ primary: 17, core: 7, full: null });
 const TOOL_PROFILE_EXACT_FIX = 'Unset MARROW_TOOL_PROFILE to use primary, or set MARROW_TOOL_PROFILE=core or MARROW_TOOL_PROFILE=full, then restart the owning harness and run npx @getmarrow/install@latest doctor --self-test.';
@@ -476,6 +479,7 @@ const HARNESS_CAPABILITY_REGISTRY = Object.freeze([
   { client: 'openclaw', capability_level: 'event_contract', automatic: [], install_surface: 'addon' },
   { client: 'gemini', capability_level: 'native_hooks', automatic: ['pre_action', 'action_result', 'turn_closeout'], install_surface: 'mcp' },
   { client: 'grok', capability_level: 'native_hooks', automatic: ['pre_action', 'action_result', 'turn_closeout'], install_surface: 'mcp' },
+  { client: 'antigravity', capability_level: 'native_hooks', automatic: ['pre_action', 'action_result', 'turn_closeout'], install_surface: 'mcp' },
   { client: 'deepseek', capability_level: 'governed_wrapper', automatic: ['pre_action', 'action_result', 'outcome_closure'], install_surface: 'runner' },
   { client: 'qwen', capability_level: 'governed_wrapper', automatic: ['pre_action', 'action_result', 'outcome_closure'], install_surface: 'runner' },
   { client: 'kimi', capability_level: 'governed_wrapper', automatic: ['pre_action', 'action_result', 'outcome_closure'], install_surface: 'runner' },
@@ -768,10 +772,14 @@ function inspectMcpConfigurations(detection, options = {}) {
     detection?.paths?.windsurfHooks,
     detection?.paths?.geminiSettings,
     detection?.paths?.grokHooks,
+    detection?.paths?.antigravityMcp,
+    detection?.paths?.antigravityHooks,
     path.join(home, '.claude', 'settings.json'),
     path.join(home, '.claude.json'),
     path.join(home, '.cursor', 'mcp.json'),
     path.join(home, '.mcp.json'),
+    path.join(home, '.gemini', 'config', 'mcp_config.json'),
+    path.join(home, '.gemini', 'config', 'hooks.json'),
   ];
   const versions = [];
   let filesChecked = 0;
@@ -846,6 +854,9 @@ function sourceClient() {
     gemini: 'gemini',
     google: 'gemini',
     grok: 'grok',
+    antigravity: 'antigravity',
+    agy: 'antigravity',
+    'antigravity-cli': 'antigravity',
     deepseek: 'deepseek',
     qwen: 'qwen',
     kimi: 'kimi',
@@ -1056,33 +1067,38 @@ function usage() {
   npx @getmarrow/install activate
   npx @getmarrow/install --yes
   npx @getmarrow/install --repair
-  npx @getmarrow/install update
+  npx @getmarrow/install update [--remove-user-duplicate]
   npx @getmarrow/install doctor
   npx @getmarrow/install doctor --self-test
+  npx @getmarrow/install verify <record.json> <signing-key.pem>
+  npx @getmarrow/install control <status|enable|disable>
   npx @getmarrow/install --mcp --yes
   npx @getmarrow/install --sdk --yes
   npx @getmarrow/install uninstall [--yes] [--all]
 
 Options:
-  (no command)       Detect, install, self-test, and start the supported persistent controller
-  activate           Detect, install, self-test, and return a server-confirmed activation receipt
-  --dry-run          Print planned changes without writing
-  --doctor           Check install health without writing
-  doctor --self-test Same as doctor, which already runs the server self-test: run it after restarting the harness
-  --repair           Write missing hooks/config, then run self-test and status check
-  update             Same as --repair: refresh exact MCP/SDK/install package pins after owner approval
-  --yes, -y          Write detected config files (needs your API key; stops before writing without one)
-  --global           Install user-wide, into your home folder, for every project (a run from your home folder asks, or refuses without a terminal)
-  --mode <mode>      auto, mcp, sdk, both, or md
-  --base-url <url>   Marrow API base URL
-  --agent-id <id>    Agent/fleet id for self-test headers
-  --no-controller    Do not start the local background controller during install/repair
-  --no-local-runtime Ignored: hooks always start the verified local MCP copy in ~/.marrow/runtime, never npx
-  --no-self-test     Skip API smoke/self-test
-  --verbose          Print the full report instead of the one-line summary and log file
-  uninstall          Preview removing only Marrow's own hooks, MCP server entries and instructions
-                     from this project; add --yes to remove them. Your own hooks and settings are
-                     kept, and so is the local MCP runtime other projects share; --all removes it.
+  (no command)             Detect, install, self-test, and start the supported persistent controller
+  activate                 Detect, install, self-test, and return a server-confirmed activation receipt
+  --dry-run                Print planned changes without writing
+  --doctor                 Check install health without writing
+  doctor --self-test       Same as doctor, which already runs the server self-test: run it after restarting the harness
+  update                   Refresh already-configured Marrow surfaces and exact package pins without adding new hosts
+  --remove-user-duplicate  With update: remove an older user-level hook copy already covered by a verified plugin
+  --repair                 Write or restore every detected managed hook/config surface, then run self-test and status check
+  verify                   Verify a signed Marrow audit bundle offline against its signing public key
+  control <action>         Inspect, enable, or disable local Marrow control (status, enable, disable)
+  --yes, -y                Write detected config files (needs your API key; stops before writing without one)
+  --global                 Install user-wide, into your home folder, for every project (a run from your home folder asks, or refuses without a terminal)
+  --mode <mode>            auto, mcp, sdk, both, or md
+  --base-url <url>         Marrow API base URL
+  --agent-id <id>          Explicit agent/fleet id override for MCP config and self-test headers
+  --no-controller          Do not start the local background controller during install/repair
+  --no-local-runtime       Ignored: hooks always start the verified local MCP copy in ~/.marrow/runtime, never npx
+  --no-self-test           Skip API smoke/self-test
+  --verbose                Print the full report instead of the one-line summary and log file
+  uninstall                Preview removing only Marrow's own hooks, MCP server entries and instructions
+                           from this project; add --yes to remove them. Your own hooks and settings are
+                           kept, and so is the local MCP runtime other projects share; --all removes it.
 
 Get a key at https://getmarrow.ai/signup. Put it in the owner-only ~/.marrow/env as
 MARROW_API_KEY=your_key, then run chmod 700 ~/.marrow && chmod 600 ~/.marrow/env, or export MARROW_API_KEY. Keep it off the command line: command-line
@@ -1110,6 +1126,7 @@ function detectedClient(detection) {
   if (detection.codexProject) return 'codex';
   // Home-level harnesses rank below project markers; a shared AGENTS.md is a weaker signal.
   if (detection.claudeCode) return 'claude-code';
+  if (detection.antigravity) return 'antigravity';
   if (detection.hermes) return 'hermes';
   if (detection.codex) return 'codex';
   return 'custom';
@@ -1300,11 +1317,52 @@ function projectRoot(startDir, env = process.env) {
   return marker ? path.dirname(marker) : path.resolve(startDir);
 }
 
+const ANTIGRAVITY_GEMINI_ENTRIES = new Set([
+  'antigravity',
+  'antigravity-cli',
+  'browser_recordings',
+  'config',
+  'tmp',
+]);
+
+function geminiDirectoryIsAntigravityOnly(geminiDir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(geminiDir);
+  } catch {
+    return false;
+  }
+  if (entries.length === 0 || entries.includes('settings.json')) return false;
+  const hasAntigravityMarker = entries.includes('antigravity-cli')
+    || entries.includes('antigravity')
+    || exists(path.join(geminiDir, 'config', 'mcp_config.json'))
+    || exists(path.join(geminiDir, 'config', 'hooks.json'));
+  if (!hasAntigravityMarker) return false;
+  return entries.every((entry) => ANTIGRAVITY_GEMINI_ENTRIES.has(entry));
+}
+
+function detectGeminiCli(root, env = process.env) {
+  const geminiDir = path.join(root, '.gemini');
+  if (exists(path.join(geminiDir, 'settings.json'))) return true;
+  if (executableOnPath('gemini', env)) return true;
+  if (!exists(geminiDir)) return false;
+  return !geminiDirectoryIsAntigravityOnly(geminiDir);
+}
+
+function detectAntigravityCli(root, home, env = process.env) {
+  return executableOnPath('agy', env)
+    || exists(path.join(home, '.gemini', 'antigravity-cli'))
+    || exists(path.join(root, '.gemini', 'config', 'mcp_config.json'))
+    || exists(path.join(root, '.agents', 'hooks.json'));
+}
+
 // `options.platform` is a test seam: it can only ADD the Grok skip on another platform (F-2G); the
 // real process.platform decides on a real host, whatever the environment or arguments say.
 function detectEnvironment(cwd = process.cwd(), env = process.env, options = {}) {
   const root = projectRoot(cwd, env);
   const home = env.HOME || env.USERPROFILE || os.homedir();
+  const rootIsHome = realFolder(root) === realFolder(home);
+  const antigravityProjectMcp = !rootIsHome && exists(path.join(root, '.gemini', 'config', 'mcp_config.json'));
   const paths = {
     root,
     packageJson: path.join(root, 'package.json'),
@@ -1317,6 +1375,12 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
     windsurfHooks: path.join(root, '.windsurf', 'hooks.json'),
     geminiSettings: path.join(root, '.gemini', 'settings.json'),
     grokHooks: path.join(home, '.grok', 'hooks', 'marrow.json'),
+    antigravityMcp: antigravityProjectMcp
+      ? path.join(root, '.gemini', 'config', 'mcp_config.json')
+      : path.join(home, '.gemini', 'config', 'mcp_config.json'),
+    antigravityHooks: rootIsHome
+      ? path.join(home, '.gemini', 'config', 'hooks.json')
+      : path.join(root, '.agents', 'hooks.json'),
     clinePreToolUseHook: path.join(root, '.clinerules', 'hooks', 'PreToolUse'),
     clinePostToolUseHook: path.join(root, '.clinerules', 'hooks', 'PostToolUse'),
     clineTaskCancelHook: path.join(root, '.clinerules', 'hooks', 'TaskCancel'),
@@ -1335,6 +1399,7 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
   };
   const homeHarnesses = detectHomeHarnesses(home, env);
   const codexProject = codexDirectoryIsOwnerConfigured(path.join(root, '.codex'));
+  const antigravity = detectAntigravityCli(root, home, env);
   // Claude Code is detected from the project (CLAUDE.md, .claude/settings.json) or, for a repo
   // that has neither yet, from the user's installation: ~/.claude/, ~/.claude.json or `claude`
   // on PATH. Either way the project gets .claude/settings.json.
@@ -1347,6 +1412,7 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
   return {
     root,
     home,
+    rootIsHome,
     paths,
     node: exists(paths.packageJson),
     python: exists(paths.pyproject) || exists(paths.requirements) || exists(paths.setupPy),
@@ -1356,17 +1422,18 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
     cursor: exists(path.join(root, '.cursor')),
     cline: exists(path.join(root, '.clinerules')),
     windsurf: exists(path.join(root, '.windsurf')),
-    gemini: exists(path.join(root, '.gemini')),
+    gemini: detectGeminiCli(root, env),
+    antigravity,
     grok: exists(path.join(home, '.grok')) || exists(path.join(root, '.grok')),
     // True on native Windows: Grok may be present, but its native hooks are neither written nor counted (F-2G).
     grokHooksSkipped: process.platform === 'win32' || options?.platform === 'win32',
     // True on native Windows: no host's Windows hook shell is proven fail-closed, so no native hooks are written (F-2c).
     windowsHooksSkipped: process.platform === 'win32' || options?.platform === 'win32',
     codexProject,
-    codex: codexProject || codexHooksCarryMarrow(paths.codexHooks) || agentsMdHasOwnerContent(paths.agentsMd),
+    codex: codexProject || codexHooksCarryMarrow(paths.codexHooks) || (!antigravity && agentsMdHasOwnerContent(paths.agentsMd)),
     hermes: homeHarnesses.hermes === true,
     hermesConfig: exists(paths.hermesConfig),
-    mcpConfig: exists(paths.mcpJson) || exists(paths.cursorMcp) || exists(paths.claudeSettings),
+    mcpConfig: exists(paths.mcpJson) || exists(paths.cursorMcp) || exists(paths.claudeSettings) || (antigravity && exists(paths.antigravityMcp)),
     openclaw: exists(paths.openclawJson) || Boolean(env.OPENCLAW_HOME || env.OPENCLAW_AGENT_ID),
   };
 }
@@ -1382,6 +1449,9 @@ const MARROW_MANAGED_ROOT_FILES = Object.freeze([
   path.join('.cursor', 'rules', 'marrow.mdc'),
   path.join('.windsurf', 'hooks.json'),
   path.join('.gemini', 'settings.json'),
+  path.join('.gemini', 'config', 'hooks.json'),
+  path.join('.gemini', 'config', 'mcp_config.json'),
+  path.join('.agents', 'hooks.json'),
   path.join('.clinerules', 'hooks', 'PreToolUse'),
   path.join('.clinerules', 'hooks', 'PostToolUse'),
   path.join('.clinerules', 'hooks', 'TaskCancel'),
@@ -1635,7 +1705,7 @@ function exactHookDescriptors(settings, eventName, command, matcher) {
 function marrowHookSubcommand(command) {
   if (typeof command !== 'string') return null;
   const match = command.trim().match(
-    /^npx\s+(?:-y\s+)?(?:--package=@getmarrow\/mcp(?:@[^\s]+)?\s+marrow-mcp|@getmarrow\/mcp(?:@[^\s]+)?)\s+(?:(?:claude|cline|codex|cursor|gemini|grok|windsurf)-)?(context-hook|pre-action-hook|hook|session-hook|permission-request-hook)$/,
+    /^npx\s+(?:-y\s+)?(?:--package=@getmarrow\/mcp(?:@[^\s]+)?\s+marrow-mcp|@getmarrow\/mcp(?:@[^\s]+)?)\s+(?:(?:antigravity|claude|cline|codex|cursor|gemini|grok|windsurf)-)?(context-hook|pre-action-hook|hook|session-hook|permission-request-hook)$/,
   );
   return match?.[1] || null;
 }
@@ -2326,6 +2396,137 @@ function managedGrokHooksFile(filePath) {
   }
 }
 
+function antigravityMarrowHookSubcommand(command) {
+  if (typeof command !== 'string') return null;
+  const match = command.trim().match(
+    /^npx\s+(?:-y\s+)?(?:--package=@getmarrow\/mcp(?:@[^\s]+)?\s+marrow-mcp|@getmarrow\/mcp(?:@[^\s]+)?)\s+antigravity-(pre-action-hook|hook|session-hook)$/,
+  );
+  return match?.[1] || null;
+}
+
+function exactAntigravityGroupedHookConfigured(marrowSpec, eventName, command, matcher, timeout) {
+  const groups = marrowSpec?.[eventName];
+  if (!Array.isArray(groups)) return false;
+  return groups.some((group) => (
+    group && typeof group === 'object' && !Array.isArray(group)
+    && group.matcher === matcher
+    && Array.isArray(group.hooks)
+    && group.hooks.some((handler) => (
+      handler && typeof handler === 'object' && !Array.isArray(handler)
+      && handler.type === 'command'
+      && typeof handler.command === 'string'
+      && handler.command.trim() === command
+      && handler.timeout === timeout
+    ))
+  ));
+}
+
+function exactAntigravityFlatHookConfigured(marrowSpec, eventName, command, timeout) {
+  const entries = marrowSpec?.[eventName];
+  if (!Array.isArray(entries)) return false;
+  return entries.some((handler) => (
+    handler && typeof handler === 'object' && !Array.isArray(handler)
+    && handler.type === 'command'
+    && typeof handler.command === 'string'
+    && handler.command.trim() === command
+    && handler.timeout === timeout
+  ));
+}
+
+function antigravityHooksExplicitlyDisabled(settings) {
+  return settings?.marrow?.enabled === false;
+}
+
+function antigravityNativeHookFingerprint(settings) {
+  const marrow = settings?.marrow && typeof settings.marrow === 'object' && !Array.isArray(settings.marrow)
+    ? settings.marrow
+    : {};
+  return crypto.createHash('sha256').update(JSON.stringify({
+    schema: 'marrow-antigravity-native-hooks.v1',
+    adapter_version: MCP_ADAPTER_VERSION,
+    expected_hooks: ['pre_action', 'action_result', 'turn_closeout'],
+    explicitly_disabled: antigravityHooksExplicitlyDisabled(settings),
+    configured: {
+      pre_action: exactAntigravityGroupedHookConfigured(marrow, 'PreToolUse', ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS),
+      action_result: exactAntigravityGroupedHookConfigured(marrow, 'PostToolUse', ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS),
+      turn_closeout: exactAntigravityFlatHookConfigured(marrow, 'Stop', ANTIGRAVITY_SESSION_END_HOOK_COMMAND, CODEX_SESSION_TIMEOUT_SECONDS),
+    },
+  })).digest('hex');
+}
+
+function upsertAntigravityHooks(hooksPath) {
+  const settings = parseJsonObject(hooksPath);
+  const existingMarrow = settings.marrow && typeof settings.marrow === 'object' && !Array.isArray(settings.marrow)
+    ? settings.marrow
+    : {};
+  settings.marrow = {
+    ...existingMarrow,
+    PreToolUse: [
+      {
+        matcher: '*',
+        hooks: [{ type: 'command', command: ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, timeout: CODEX_HOOK_TIMEOUT_SECONDS }],
+      },
+    ],
+    PostToolUse: [
+      {
+        matcher: '*',
+        hooks: [{ type: 'command', command: ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND, timeout: CODEX_HOOK_TIMEOUT_SECONDS }],
+      },
+    ],
+    Stop: [
+      { type: 'command', command: ANTIGRAVITY_SESSION_END_HOOK_COMMAND, timeout: CODEX_SESSION_TIMEOUT_SECONDS },
+    ],
+  };
+  return JSON.stringify(settings, null, 2) + '\n';
+}
+
+function withoutMarrowAntigravityHooks(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return { settings, removed: 0, kept: 0 };
+  const marrow = settings.marrow;
+  if (!marrow || typeof marrow !== 'object' || Array.isArray(marrow)) {
+    return { settings, removed: 0, kept: Object.keys(settings).length };
+  }
+  let removed = 0;
+  let keptInMarrow = 0;
+  const nextMarrow = {};
+  for (const [key, value] of Object.entries(marrow)) {
+    if ((key === 'PreToolUse' || key === 'PostToolUse') && Array.isArray(value)) {
+      const retained = [];
+      for (const group of value) {
+        if (!group || typeof group !== 'object' || Array.isArray(group) || !Array.isArray(group.hooks)) {
+          retained.push(group);
+          keptInMarrow += 1;
+          continue;
+        }
+        const handlers = group.hooks.filter((handler) => !(
+          handler && typeof handler === 'object' && !Array.isArray(handler)
+          && antigravityMarrowHookSubcommand(handler.command)
+        ));
+        keptInMarrow += handlers.length;
+        removed += group.hooks.length - handlers.length;
+        if (handlers.length > 0) retained.push({ ...group, hooks: handlers });
+      }
+      if (retained.length > 0) nextMarrow[key] = retained;
+    } else if (key === 'Stop' && Array.isArray(value)) {
+      const retained = value.filter((handler) => !(
+        handler && typeof handler === 'object' && !Array.isArray(handler)
+        && antigravityMarrowHookSubcommand(handler.command)
+      ));
+      keptInMarrow += retained.length;
+      removed += value.length - retained.length;
+      if (retained.length > 0) nextMarrow[key] = retained;
+    } else {
+      nextMarrow[key] = value;
+      if (key !== 'enabled') keptInMarrow += 1;
+    }
+  }
+  if (removed === 0) return { settings, removed: 0, kept: Object.keys(settings).length };
+  const result = { ...settings };
+  if (keptInMarrow === 0) delete result.marrow;
+  else result.marrow = nextMarrow;
+  return { settings: result, removed, kept: Object.keys(result).length };
+}
+
 function upsertGeminiHooks(settingsPath, options = {}) {
   const settings = parseJsonObject(settingsPath);
   const hooks = settings.hooks && typeof settings.hooks === 'object' && !Array.isArray(settings.hooks)
@@ -2487,6 +2688,7 @@ function activationProfile(detection, plan, changes, client) {
   const cursorSettings = safeJsonObject(detection.paths.cursorHooks);
   const windsurfSettings = safeJsonObject(detection.paths.windsurfHooks);
   const geminiSettings = safeJsonObject(detection.paths.geminiSettings);
+  const antigravitySettings = safeJsonObject(detection.paths.antigravityHooks);
   // A Grok hook file found on native Windows is never counted: Marrow did not write it and cannot prove it.
   const grokSettings = grokSkipped ? {} : safeJsonObject(detection.paths.grokHooks);
   if (windowsSkip) {
@@ -2542,6 +2744,17 @@ function activationProfile(detection, plan, changes, client) {
       geminiSettings, 'AfterAgent', 'marrow-after-agent', targetCommand(GEMINI_SESSION_END_HOOK_COMMAND),
       undefined, GEMINI_CLOSEOUT_TIMEOUT_MS,
     )) observedHooks.push('turn_closeout');
+  } else if (client === 'antigravity' && !antigravityHooksExplicitlyDisabled(antigravitySettings)) {
+    const marrowSpec = antigravitySettings?.marrow;
+    if (exactAntigravityGroupedHookConfigured(
+      marrowSpec, 'PreToolUse', targetCommand(ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND), '*', CODEX_HOOK_TIMEOUT_SECONDS,
+    )) observedHooks.push('pre_action');
+    if (exactAntigravityGroupedHookConfigured(
+      marrowSpec, 'PostToolUse', targetCommand(ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND), '*', CODEX_HOOK_TIMEOUT_SECONDS,
+    )) observedHooks.push('action_result');
+    if (exactAntigravityFlatHookConfigured(
+      marrowSpec, 'Stop', targetCommand(ANTIGRAVITY_SESSION_END_HOOK_COMMAND), CODEX_SESSION_TIMEOUT_SECONDS,
+    )) observedHooks.push('turn_closeout');
   } else if (client === 'grok') {
     if (exactGrokHookConfigured(
       grokSettings, 'PreToolUse', targetCommand(GROK_PRE_ACTION_HOOK_COMMAND), GROK_NATIVE_HOOK_MATCHER, 7,
@@ -2577,7 +2790,7 @@ function activationProfile(detection, plan, changes, client) {
       if (!observedHooks.includes(hook)) observedHooks.push(hook);
     }
   }
-  const mcpConfigs = [detection.paths.mcpJson, detection.paths.cursorMcp]
+  const mcpConfigs = [detection.paths.mcpJson, detection.paths.cursorMcp, detection.paths.antigravityMcp]
     .map((filePath) => safeJsonObject(filePath));
   if (capabilityLevel === 'mcp' && mcpConfigs.some((config) => (
     mcpServerLaunchVersion(config?.mcpServers?.marrow) === mcpTargetVersion
@@ -2593,6 +2806,7 @@ function activationProfile(detection, plan, changes, client) {
       : client === 'cline' ? clineNativeHookFingerprint(detection)
       : client === 'windsurf' ? windsurfNativeHookFingerprint(windsurfSettings)
       : client === 'gemini' ? geminiNativeHookFingerprint(geminiSettings, { hostApprovals })
+      : client === 'antigravity' ? antigravityNativeHookFingerprint(antigravitySettings)
       : client === 'grok' ? grokNativeHookFingerprint(grokSettings)
       : claudeNativeHookFingerprint(claudeSettings, { hostApprovals })
     : crypto.createHash('sha256')
@@ -2609,6 +2823,8 @@ function activationProfile(detection, plan, changes, client) {
       ? 'Restart Windsurf, trust the workspace hook configuration, and leave Restricted Mode before expecting hooks to run. MCP tools remain on demand.'
       : client === 'gemini'
       ? 'Restart Gemini CLI, open /hooks panel, and review and approve the project hook fingerprints. MCP tools remain on demand.'
+      : client === 'antigravity'
+      ? 'Restart Antigravity CLI so native hooks and MCP config load. MCP tools remain on demand.'
       : client === 'grok'
       ? 'Restart Grok, inspect the installed global hooks with /hooks, and confirm they are enabled. Configuration remains client-self-reported and does not verify observed coverage.'
       : null
@@ -2961,6 +3177,12 @@ function upsertMcpServerConfig(filePath, options = {}) {
   const env = { MARROW_BASE_URL: baseUrl };
   if (keptAgentId) env.MARROW_FLEET_AGENT_ID = keptAgentId;
   if (configuredProfile !== 'unset') env.MARROW_TOOL_PROFILE = configuredProfile;
+  for (const [key, value] of Object.entries(existingEnv)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (key === 'MARROW_API_KEY' || key === 'MARROW_KEY' || key === 'MARROW_BASE_URL'
+      || key === 'MARROW_FLEET_AGENT_ID' || key === 'MARROW_TOOL_PROFILE') continue;
+    if (typeof value === 'string') env[key] = value;
+  }
   // The server starts the verified local runtime (it installs the pinned copy itself when it is
   // missing), never npx from the project directory: a copy planted there would otherwise become
   // the Marrow MCP server, whose own tools the hook matchers leave ungated.
@@ -3101,6 +3323,7 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
       || (entry.client === 'cline' && detection.cline)
       || (entry.client === 'windsurf' && detection.windsurf)
       || (entry.client === 'gemini' && detection.gemini)
+      || (entry.client === 'antigravity' && detection.antigravity)
       || (entry.client === 'grok' && detection.grok)
       || (entry.client === 'codex' && detection.codex);
     const codexSettings = entry.client === 'codex' ? safeJsonObject(detection.paths.codexHooks) : null;
@@ -3158,6 +3381,18 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
         geminiSettings, 'AfterAgent', 'marrow-after-agent', GEMINI_SESSION_END_HOOK_COMMAND,
         undefined, GEMINI_CLOSEOUT_TIMEOUT_MS,
       ));
+    const antigravitySettings = entry.client === 'antigravity' ? safeJsonObject(detection.paths.antigravityHooks) : null;
+    const antigravityConfigured = !detection.windowsHooksSkipped && Boolean(antigravitySettings
+      && !antigravityHooksExplicitlyDisabled(antigravitySettings)
+      && exactAntigravityGroupedHookConfigured(
+        antigravitySettings.marrow, 'PreToolUse', ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS,
+      )
+      && exactAntigravityGroupedHookConfigured(
+        antigravitySettings.marrow, 'PostToolUse', ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS,
+      )
+      && exactAntigravityFlatHookConfigured(
+        antigravitySettings.marrow, 'Stop', ANTIGRAVITY_SESSION_END_HOOK_COMMAND, CODEX_SESSION_TIMEOUT_SECONDS,
+      ));
     const grokSettings = entry.client === 'grok' ? safeJsonObject(detection.paths.grokHooks) : null;
     const grokConfigured = !grokSkipped && Boolean(grokSettings
       && exactGrokHookConfigured(
@@ -3189,6 +3424,7 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
             : entry.client === 'cline' ? detection.cline
             : entry.client === 'windsurf' ? detection.windsurf
             : entry.client === 'gemini' ? detection.gemini
+            : entry.client === 'antigravity' ? detection.antigravity && !detection.windowsHooksSkipped
             : entry.client === 'grok' ? detection.grok
             : false,
         ),
@@ -3200,6 +3436,7 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
         : entry.client === 'cline' ? clineConfigured
         : entry.client === 'windsurf' ? windsurfConfigured
         : entry.client === 'gemini' ? geminiConfigured
+        : entry.client === 'antigravity' ? antigravityConfigured
         : entry.client === 'grok' ? grokConfigured
         : detected && entry.automatic.length > 0,
       verified_passive: false,
@@ -3258,7 +3495,7 @@ function sdkUseDetected(detection) {
 
 // Hosts that read AGENTS.md. Claude Code reads CLAUDE.md and Cursor gets its own rule file, so
 // a project with only those gets no AGENTS.md unless it already holds Marrow's block.
-const AGENTS_MD_READERS = Object.freeze(['codex', 'windsurf', 'gemini', 'cline', 'grok', 'hermes', 'openclaw']);
+const AGENTS_MD_READERS = Object.freeze(['codex', 'windsurf', 'gemini', 'antigravity', 'cline', 'grok', 'hermes', 'openclaw']);
 
 function agentsMdWanted(detection) {
   if (AGENTS_MD_READERS.some((name) => detection[name])) return true;
@@ -3279,11 +3516,12 @@ function buildPlan(detection, options) {
     derivedAgentIds,
     allowlist: options.identityAllowlist || identityAllowlist(),
   };
-  // Update and repair keep the identity this installer recorded (and, once, an owner-set id from
-  // before it recorded any); doctor shows the same decision; the controller's maintenance pass
+  // Keep the identity this installer recorded (and, once, an owner-set home id from before it
+  // recorded any) across all non-maintenance modes (--dry-run, activate, --yes, bare install,
+  // update, repair, doctor); an explicit --agent-id overrides. The controller's maintenance pass
   // does not use the record.
   const update = options.update === true && options.maintenance !== true;
-  if (update || (options.doctor === true && options.maintenance !== true)) {
+  if (options.maintenance !== true) {
     mcpConfigOptions.identityRecord = readIdentityRecord(detection.home);
     mcpConfigOptions.preRecordScope = {
       homeScope: identityRecordKey(detection.root) === identityRecordKey(detection.home),
@@ -3291,14 +3529,17 @@ function buildPlan(detection, options) {
     };
     mcpConfigOptions.explicitAgentId = options.agentIdFromArg === true && Boolean(agentId);
   }
-  const mcpConfigWrite = (filePath, label) => {
-    const write = { type: 'json-transform', path: filePath, label, identityDivergence: [], identityKept: [] };
+  const mcpConfigWrite = (filePath, label, extra = {}) => {
+    const write = { type: 'json-transform', path: filePath, label, identityDivergence: [], identityKept: [], ...extra };
+    const targetOptions = extra.root && identityRecordKey(extra.root) === identityRecordKey(detection.home) && mcpConfigOptions.preRecordScope
+      ? { ...mcpConfigOptions, preRecordScope: { homeScope: true, home: detection.home } }
+      : mcpConfigOptions;
     write.transform = (target) => {
       write.identityDivergence = [];
       write.identityKept = [];
       write.identityRecordInvalid = false;
       return retarget(upsertMcpServerConfig(target, {
-        ...mcpConfigOptions,
+        ...targetOptions,
         mcpVersion: mcpTargetVersion,
         mcpIntegrity: mcpTargetIntegrity,
         hookPlatform,
@@ -3391,6 +3632,26 @@ function buildPlan(detection, options) {
         label: 'Gemini CLI native hooks',
         transform: (filePath) => localize(retarget(upsertGeminiHooks(filePath, { hostApprovals })), filePath),
       });
+    }
+    if (detection.antigravity) {
+      if (!detection.windowsHooksSkipped) {
+        writes.push({
+          type: 'json-transform',
+          path: detection.paths.antigravityHooks,
+          root: detection.rootIsHome ? detection.home : detection.root,
+          label: 'Antigravity CLI native hooks',
+          transform: (filePath) => localize(retarget(upsertAntigravityHooks(filePath)), filePath),
+        });
+      }
+      if (options.maintenance !== true) {
+        const antigravityMcpRoot = detection.paths.antigravityMcp.startsWith(`${path.resolve(detection.root)}${path.sep}`)
+          ? detection.root
+          : detection.home;
+        writes.push(mcpConfigWrite(detection.paths.antigravityMcp, 'Antigravity MCP server config', {
+          root: antigravityMcpRoot,
+          mode: 0o600,
+        }));
+      }
     }
     if (detection.grok && !grokHooksSkipped(detection)) {
       writes.push({
@@ -3495,6 +3756,7 @@ function updateHostGroups(paths) {
     { host: 'Cline', hooks: true, files: [paths.clinePreToolUseHook, paths.clinePostToolUseHook, paths.clineTaskCancelHook] },
     { host: 'Windsurf', hooks: true, files: [paths.windsurfHooks] },
     { host: 'Gemini CLI', hooks: true, files: [paths.geminiSettings] },
+    { host: 'Antigravity CLI', hooks: true, files: [paths.antigravityHooks, paths.antigravityMcp] },
     { host: 'Grok', hooks: true, files: [paths.grokHooks] },
     { host: 'Cursor', hooks: true, files: [paths.cursorHooks, paths.cursorMcp, paths.cursorRules] },
     { host: 'Hermes', hooks: false, files: [paths.hermesConfig] },
@@ -3907,24 +4169,38 @@ function sameMarrowFile(actual, candidates) {
   return candidates.some((candidate) => normalize(candidate) === normalized);
 }
 
-function buildUninstallPlan(detection) {
+function buildUninstallPlan(detection, options = {}) {
   const steps = [];
   const json = (filePath, label, transform, extra = {}) => steps.push({ kind: 'json', path: filePath, label, transform, ...extra });
   const mcpServer = (value) => {
     const result = withoutMarrowMcpServer(value);
     return { settings: result.config, removed: result.removed, kept: result.kept, custom: result.custom };
   };
+  const includeGlobal = Boolean(options.global === true || options.all === true || detection.rootIsHome === true);
   json(detection.paths.claudeSettings, 'Claude Code hooks', (value) => withoutMarrowGroupedHandlers(value, isMarrowCommandHandler));
   json(detection.paths.codexHooks, 'Codex hooks', (value) => withoutMarrowGroupedHandlers(value, isMarrowCommandHandler));
   json(detection.paths.cursorHooks, 'Cursor hooks', (value) => withoutMarrowFlatEntries(value, (entry) => Boolean(cursorMarrowHookSubcommand(entry.command))));
   json(detection.paths.windsurfHooks, 'Windsurf hooks', (value) => withoutMarrowFlatEntries(value, (entry) => Boolean(windsurfMarrowHookEntrypoint(entry.command))));
   json(detection.paths.geminiSettings, 'Gemini CLI hooks', (value) => withoutMarrowGroupedHandlers(value, isMarrowGeminiHandler));
-  json(detection.paths.grokHooks, 'Grok hooks', (value) => withoutMarrowGroupedHandlers(value, isMarrowGrokHandler), {
-    root: detection.home,
-    grok: true,
-    // Marrow's own global file: deleted when nothing but Marrow's hooks was in it.
-    removeWhenEmpty: true,
-  });
+  if (!detection.rootIsHome) {
+    json(path.join(detection.root, '.agents', 'hooks.json'), 'Antigravity CLI hooks', (value) => withoutMarrowAntigravityHooks(value), { removeWhenEmpty: true });
+    json(path.join(detection.root, '.gemini', 'config', 'mcp_config.json'), 'Antigravity MCP server config', mcpServer);
+  }
+  if (includeGlobal) {
+    json(detection.paths.grokHooks, 'Grok hooks', (value) => withoutMarrowGroupedHandlers(value, isMarrowGrokHandler), {
+      root: detection.home,
+      grok: true,
+      // Marrow's own global file: deleted when nothing but Marrow's hooks was in it.
+      removeWhenEmpty: true,
+    });
+    json(path.join(detection.home, '.gemini', 'config', 'hooks.json'), 'Antigravity CLI hooks', (value) => withoutMarrowAntigravityHooks(value), {
+      root: detection.home,
+      removeWhenEmpty: true,
+    });
+    json(path.join(detection.home, '.gemini', 'config', 'mcp_config.json'), 'Antigravity MCP server config', mcpServer, {
+      root: detection.home,
+    });
+  }
   json(detection.paths.mcpJson, 'Project MCP server config', mcpServer);
   json(detection.paths.cursorMcp, 'Cursor MCP server config', mcpServer);
   steps.push({ kind: 'md-block', path: detection.paths.agentsMd, label: 'Agent instructions' });
@@ -3963,7 +4239,7 @@ async function uninstall(options = {}) {
       controller = { stopped: 0, changed: false, error: 'controller_stop_failed' };
     }
   }
-  for (const step of buildUninstallPlan(detection)) {
+  for (const step of buildUninstallPlan(detection, options)) {
     const state = uninstallFileState(step.path);
     if (state === 'missing') continue;
     const change = { path: step.path, label: step.label, removed_entries: 0, kept_entries: 0, action: 'unchanged', applied: false };
@@ -4123,6 +4399,7 @@ async function requestJson(url, options) {
 // answer, casing, type or shape leaves it unset.
 function refusalError(message, status, json) {
   const error = new Error(message);
+  if (typeof status === 'number') error.status = status;
   const data = json && typeof json.data === 'object' && json.data !== null && !Array.isArray(json.data) ? json.data : {};
   const binding = typeof json?.key_binding === 'string' ? json.key_binding : typeof data.key_binding === 'string' ? data.key_binding : '';
   if (status === 409 && binding === 'unbound') error.keyBinding = 'unbound';
@@ -4601,8 +4878,14 @@ async function runSelfTest(options) {
           occurred_at: new Date().toISOString(),
         }),
       });
-    } catch {
-      throw new Error('activation telemetry delivery failed; retry activate after the integration-events endpoint accepts authenticated client_self_reported telemetry');
+    } catch (error) {
+      const status = typeof error?.status === 'number' ? `HTTP ${error.status}` : '';
+      const rawMessage = error instanceof Error ? error.message : String(error || '');
+      const cleanMessage = rawMessage.replace(/[\r\n]+/g, ' ').trim().slice(0, 240);
+      const detail = status && cleanMessage && !cleanMessage.startsWith(status)
+        ? `${status}: ${cleanMessage}`
+        : (cleanMessage || status);
+      throw new Error(`activation telemetry delivery failed${detail ? ` (${detail})` : ''}; retry activate after the integration-events endpoint accepts authenticated client_self_reported telemetry`);
     }
     const telemetryAccepted = Boolean(
       activationTelemetry?.accepted === true
@@ -5194,7 +5477,7 @@ function printReport(report, sink) {
 // Hermes passes only PATH, HOME and locale variables to an MCP server, plus its env block.
 // When neither the entry nor $HERMES_HOME/.env carries the key, the Marrow MCP server reads
 // it from the owner-only ~/.marrow/env, which is written here (mode 600) only if absent.
-function hermesWiringReport(detection, changes, options, planMode) {
+function hermesWiringReport(detection, changes, options, planMode, selfTest = null) {
   const paths = detection.paths || {};
   if (!detection.hermes) return { detected: false, state: 'not_detected' };
   if (planMode && !['mcp', 'both'].includes(planMode)) return { detected: true, state: 'skipped_for_mode', config_path: paths.hermesConfig };
@@ -5233,8 +5516,13 @@ function hermesWiringReport(detection, changes, options, planMode) {
   const entryKeys = hermesMarrowEnvKeyNames(current);
   if (entryKeys.includes('MARROW_API_KEY') || entryKeys.includes('MARROW_KEY')) {
     keySource = /MARROW_API_KEY:\s*["']?\$\{MARROW_API_KEY\}/.test(current) ? 'hermes_env_reference' : 'hermes_entry';
-  } else if (state !== 'would_configure' && options.yes && !options.dryRun && !options.doctor) {
-    keyStorage = ensureOwnerApiKey(options.home || detection.home, options.apiKey);
+  } else if (state !== 'would_configure' && options.yes && !options.dryRun && !options.doctor && !options.keyFromArg) {
+    const keyWorked = selfTest
+      ? (selfTest.skipped ? options.selfTest === false : selfTestVerdict(selfTest).passed)
+      : options.selfTest === false;
+    if (keyWorked) {
+      keyStorage = ensureOwnerApiKey(options.home || detection.home, options.apiKey);
+    }
   }
   return {
     detected: true,
@@ -5277,10 +5565,10 @@ function resolveMcpRuntime(detection, options, mcpTarget) {
 function legacyNpxHookFiles(detection) {
   const paths = detection.paths || {};
   return [paths.claudeSettings, paths.codexHooks, paths.cursorHooks, paths.windsurfHooks, paths.geminiSettings,
-    paths.grokHooks, paths.clinePreToolUseHook, paths.clinePostToolUseHook, paths.clineTaskCancelHook]
+    paths.antigravityHooks, paths.grokHooks, paths.clinePreToolUseHook, paths.clinePostToolUseHook, paths.clineTaskCancelHook]
     .filter((filePath, index, all) => filePath && all.indexOf(filePath) === index && hookTextUsesNpx(safeRead(filePath)))
     // The Marrow MCP server entry too (F-I1): npx there would start a copy planted in the project.
-    .concat([paths.mcpJson, paths.cursorMcp].filter((filePath, index, all) => filePath && all.indexOf(filePath) === index
+    .concat([paths.mcpJson, paths.cursorMcp, paths.antigravityMcp].filter((filePath, index, all) => filePath && all.indexOf(filePath) === index
       && mcpServerUsesNpx(safeJsonObject(filePath))));
 }
 
@@ -5465,7 +5753,7 @@ async function install(options) {
   if (options.activate && !selfTest.activation_verified && !selfTest.activation_identity_unresolved) {
     throw new Error('Marrow activation failed: server confirmation was not returned');
   }
-  const hermes = hermesWiringReport(detection, changes, options, plan.mode);
+  const hermes = hermesWiringReport(detection, changes, options, plan.mode, selfTest);
   // Doctor only: Marrow's agent plugins at the host's own install location (src/agent-plugins.js).
   const agentPlugins = options.doctor ? detectAgentPlugins({ home: detection.home, env: process.env, project: detection.root }) : [];
   const pluginHookLabels = new Set(agentPlugins.filter((plugin) => plugin.counted).map((plugin) => plugin.hook_label));
@@ -5637,8 +5925,13 @@ async function install(options) {
       python: detection.python,
       claudeCode: detection.claudeCode,
       cursor: detection.cursor,
+      cline: detection.cline,
+      windsurf: detection.windsurf,
+      gemini: detection.gemini,
+      antigravity: detection.antigravity,
       grok: detection.grok,
       codex: detection.codex,
+      hermes: detection.hermes,
       openclaw: detection.openclaw,
       mcpConfig: detection.mcpConfig,
     },
@@ -5976,6 +6269,9 @@ module.exports = {
   maintenanceMcpRuntime,
   parseArgs,
   detectEnvironment,
+  detectGeminiCli,
+  detectAntigravityCli,
+  upsertAntigravityHooks,
   confirmUserWide, findUp,
   buildPlan,
   applyPlan,

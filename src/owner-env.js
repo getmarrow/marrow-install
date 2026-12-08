@@ -169,9 +169,11 @@ function readOwnerApiKey(home) {
 // Stores the key only when no owner key file exists yet. An existing different key is left
 // unchanged and reported, never replaced. Writes are private (directory 0700, file 0600).
 function ensureOwnerApiKey(home, apiKey) {
-  const key = String(apiKey || '').trim();
+  const raw = String(apiKey ?? '');
   const directory = path.join(home, '.marrow');
   const filePath = path.join(directory, 'env');
+  if (/[\r\n]/.test(raw)) return { state: 'invalid_key', path: filePath, written: false };
+  const key = raw.trim();
   if (!key) return { state: 'no_key', path: filePath, written: false };
   const stored = readOwnerApiKey(home);
   if (stored.apiKey) {
@@ -199,10 +201,17 @@ function ensureOwnerApiKey(home, apiKey) {
     return { state: 'unsafe_directory', path: filePath, written: false };
   }
   const before = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
-  const separator = before && !before.endsWith('\n') ? '\n' : '';
+  const blankKeyRe = /^([ \t]*(?:export[ \t]+)?MARROW_API_KEY[ \t]*=)[ \t]*(?:""|'')?[ \t]*(?:#[^\r\n]*)?(\r?\n|$)/m;
+  let nextContent;
+  if (blankKeyRe.test(before)) {
+    nextContent = before.replace(blankKeyRe, (match, prefix, ending) => `${prefix}${key}${ending || '\n'}`);
+  } else {
+    const separator = before && !before.endsWith('\n') ? '\n' : '';
+    nextContent = `${before}${separator}MARROW_API_KEY=${key}\n`;
+  }
   const tempPath = path.join(directory, `.env.marrow-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
   try {
-    fs.writeFileSync(tempPath, `${before}${separator}MARROW_API_KEY=${key}\n`, { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(tempPath, nextContent, { flag: 'wx', mode: 0o600 });
     fs.renameSync(tempPath, filePath);
     fs.chmodSync(filePath, 0o600);
   } finally {
