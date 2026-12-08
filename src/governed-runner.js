@@ -3688,35 +3688,55 @@ const isRunnableCommand = (command) => String(command).startsWith('npx ');
 
 const GENERIC_GOVERNED_COMMAND = 'npx @getmarrow/install run --profile production --policy warn -- <harness-command>';
 
+const HARNESS_DISPLAY_META = Object.freeze({
+  'claude-code': { display_name: 'Claude Code', category: 'agent_harness' },
+  codex: { display_name: 'OpenAI Codex', category: 'agent_harness' },
+  cursor: { display_name: 'Cursor', category: 'ide_agent' },
+  composer: { display_name: 'Cursor Composer', category: 'ide_agent' },
+  windsurf: { display_name: 'Windsurf', category: 'ide_agent' },
+  cline: { display_name: 'Cline', category: 'ide_agent' },
+  opencode: { display_name: 'OpenCode', category: 'agent_harness', install_command: 'npx @getmarrow/install run -- opencode' },
+  hermes: { display_name: 'Hermes Agent', category: 'agent_harness', support_level: 'first_class_addon', install_command: 'npx @getmarrow/install hermes' },
+  openclaw: { display_name: 'OpenClaw', category: 'agent_harness', support_level: 'first_class_addon', install_command: 'npx @getmarrow/install openclaw' },
+  gemini: { display_name: 'Gemini CLI', category: 'model_cli' },
+  grok: { display_name: 'Grok CLI', category: 'model_cli' },
+  antigravity: { display_name: 'Antigravity CLI', category: 'agent_harness' },
+  deepseek: { display_name: 'DeepSeek', category: 'model_cli' },
+  qwen: { display_name: 'Qwen', category: 'model_cli' },
+  kimi: { display_name: 'Kimi', category: 'model_cli' },
+  minimax: { display_name: 'MiniMax', category: 'model_cli' },
+  glm: { display_name: 'GLM', category: 'model_cli' },
+  mcp: { display_name: 'MCP-compatible clients', category: 'mcp_client', support_level: 'native_mcp_or_sdk' },
+  ci: { display_name: 'CI scripts and deploy runners', category: 'ci_runner', install_command: 'npx @getmarrow/install run --profile production --policy enforce -- <ci-or-deploy-command>' },
+  custom: { display_name: 'Custom shell/API harness', category: 'custom_runner', install_command: 'POST /v1/agent/integrations/events with harness, event_type, agent_id, and action' },
+});
+
 function localSupportedHarnesses() {
-  const harnesses = [
-    { display_name: 'OpenAI Codex', client_label: 'codex', category: 'agent_harness', support_level: 'governed_runner', install_command: 'npx @getmarrow/install run -- codex' },
-    { display_name: 'Claude Code', client_label: 'claude-code', category: 'agent_harness', support_level: 'native_mcp_or_sdk', install_command: `${MCP_SETUP_COMMAND}` },
-    { display_name: 'Cursor', client_label: 'cursor', category: 'ide_agent', support_level: 'native_mcp_or_sdk', install_command: `${MCP_SETUP_COMMAND}` },
-    { display_name: 'Cursor Composer', client_label: 'composer', category: 'ide_agent', support_level: 'native_mcp_or_sdk', install_command: `${MCP_SETUP_COMMAND}` },
-    { display_name: 'Windsurf', client_label: 'windsurf', category: 'ide_agent', support_level: 'native_mcp_or_sdk', install_command: `${MCP_SETUP_COMMAND}` },
-    { display_name: 'Cline', client_label: 'cline', category: 'ide_agent', support_level: 'native_mcp_or_sdk', install_command: `${MCP_SETUP_COMMAND}` },
-    { display_name: 'OpenCode', client_label: 'opencode', category: 'agent_harness', support_level: 'governed_runner', install_command: 'npx @getmarrow/install run -- opencode' },
-    { display_name: 'Hermes Agent', client_label: 'hermes', category: 'agent_harness', support_level: 'first_class_addon', install_command: 'npx @getmarrow/install hermes' },
-    { display_name: 'OpenClaw', client_label: 'openclaw', category: 'agent_harness', support_level: 'first_class_addon', install_command: 'npx @getmarrow/install openclaw' },
-    { display_name: 'Gemini CLI', client_label: 'gemini', category: 'model_cli', support_level: 'governed_runner', install_command: GENERIC_GOVERNED_COMMAND },
-    { display_name: 'Grok CLI', client_label: 'grok', category: 'model_cli', support_level: 'governed_runner', install_command: GENERIC_GOVERNED_COMMAND },
-    { display_name: 'DeepSeek', client_label: 'deepseek', category: 'model_cli', support_level: 'governed_runner', install_command: GENERIC_GOVERNED_COMMAND },
-    { display_name: 'Qwen', client_label: 'qwen', category: 'model_cli', support_level: 'governed_runner', install_command: GENERIC_GOVERNED_COMMAND },
-    { display_name: 'Kimi', client_label: 'kimi', category: 'model_cli', support_level: 'governed_runner', install_command: GENERIC_GOVERNED_COMMAND },
-    { display_name: 'MiniMax', client_label: 'minimax', category: 'model_cli', support_level: 'governed_runner', install_command: GENERIC_GOVERNED_COMMAND },
-    { display_name: 'GLM', client_label: 'glm', category: 'model_cli', support_level: 'governed_runner', install_command: GENERIC_GOVERNED_COMMAND },
-    { display_name: 'MCP-compatible clients', client_label: 'mcp', category: 'mcp_client', support_level: 'native_mcp_or_sdk', install_command: `${MCP_SETUP_COMMAND}` },
-    { display_name: 'CI scripts and deploy runners', client_label: 'ci', category: 'ci_runner', support_level: 'governed_runner', install_command: 'npx @getmarrow/install run --profile production --policy enforce -- <ci-or-deploy-command>' },
-    { display_name: 'Custom shell/API harness', client_label: 'custom', category: 'custom_runner', support_level: 'event_contract', install_command: 'POST /v1/agent/integrations/events with harness, event_type, agent_id, and action' },
-  ];
-  return harnesses.map((harness) => {
-    const capability = HARNESS_CAPABILITY_REGISTRY.find((entry) => entry.client === harness.client_label)
-      || HARNESS_CAPABILITY_REGISTRY.find((entry) => entry.client === 'custom');
-    const fallback = isRunnableCommand(harness.install_command)
-      ? { install_command_env_fallback: `${KEY_ENV_FALLBACK_PREFIX}${harness.install_command}` }
+  return HARNESS_CAPABILITY_REGISTRY.map((capability) => {
+    const meta = HARNESS_DISPLAY_META[capability.client] || { display_name: capability.client, category: 'custom_runner' };
+    const supportLevel = meta.support_level || (
+      capability.capability_level === 'native_hooks'
+        ? 'native_hooks'
+        : capability.capability_level === 'governed_wrapper'
+          ? 'governed_runner'
+          : capability.capability_level
+    );
+    const installCommand = meta.install_command || (
+      capability.install_surface === 'mcp' ? `${MCP_SETUP_COMMAND}` : GENERIC_GOVERNED_COMMAND
+    );
+    const fallback = isRunnableCommand(installCommand)
+      ? { install_command_env_fallback: `${KEY_ENV_FALLBACK_PREFIX}${installCommand}` }
       : {};
-    return { ...harness, ...fallback, key_setup: KEY_FILE_SETUP, capability_level: capability.capability_level };
+    return {
+      display_name: meta.display_name,
+      client_label: capability.client,
+      category: meta.category,
+      support_level: supportLevel,
+      install_command: installCommand,
+      ...fallback,
+      key_setup: KEY_FILE_SETUP,
+      capability_level: capability.capability_level,
+    };
   });
 }
 

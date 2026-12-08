@@ -106,9 +106,15 @@ test('--yes and update rewrite the 0.1.70 matcher once, with no duplicate entrie
         assert.deepEqual(groups.map((group) => [group.matcher, group.hooks.length]), [['*', 1]], event);
       }
       for (const event of ['UserPromptSubmit', 'SessionEnd']) assert.equal(marrowGroups(after, event).length, 1, event);
-      // The Marrow block names the pinned MCP in its setup command: only that version moves (the 0.1.70
-      // fixture names 3.9.102); every other byte stays.
-      assert.equal(fs.readFileSync(path.join(ws.root, 'AGENTS.md'), 'utf8'), agentsBefore.replaceAll('@getmarrow/mcp@3.9.102', `@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION}`), 'AGENTS.md keeps its bytes but for the pin');
+      // The Marrow block is refreshed in place to the current slim passiveInstructions() with the pinned
+      // MCP version (the 0.1.70 fixture held the older verbose block pinned to 3.9.102); the markers and
+      // any bytes outside the managed block stay intact.
+      const agentsAfter = fs.readFileSync(path.join(ws.root, 'AGENTS.md'), 'utf8');
+      const expectedBlock = installer.passiveInstructions({ hostApprovals: installer.hostApprovalHooksSupported(PINS.MCP_ADAPTER_VERSION) });
+      assert.equal(agentsAfter, `${expectedBlock}\n`, 'AGENTS.md replaces only the managed Marrow block with the current slim block');
+      assert.equal(agentsAfter.includes('@getmarrow/mcp@3.9.102'), false, 'old 0.1.70 pin is gone');
+      assert.equal(agentsAfter.includes(`@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION}`), true, 'current MCP pin is present');
+      assert.ok(Buffer.byteLength(agentsAfter, 'utf8') < Buffer.byteLength(agentsBefore, 'utf8'), 'slim block is smaller than 0.1.70 block');
 
       const bytes = fs.readFileSync(hooksFile(ws), 'utf8');
       const again = await installer.install(options(ws, flags));

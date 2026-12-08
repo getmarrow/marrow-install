@@ -1,6 +1,6 @@
 # @getmarrow/install
 
-![An agent tries a risky action, Marrow holds it, you approve, and a receipt is written](assets/readme-hero.gif)
+![An agent tries a risky action, Marrow holds it, you approve, and a receipt is written](https://raw.githubusercontent.com/getmarrow/marrow-install/master/assets/readme-hero.gif)
 
 When AI agents can deploy, publish, merge or change production data, Marrow sits in front of them as the control layer: one policy across your agents, an approval before a risky action, and a receipt of what happened.
 

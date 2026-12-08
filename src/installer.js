@@ -1529,35 +1529,16 @@ function findLikelyEnvFiles(detection, env = process.env) {
 
 function passiveInstructions(options = {}) {
   const hostApprovals = options.hostApprovals === true;
-  const geminiHooks = hostApprovals ? 'BeforeTool, AfterTool, AfterAgent, and BeforeAgent' : 'BeforeTool, AfterTool, and AfterAgent';
   const approvals = hostApprovals
-    ? '\n- When Marrow holds an action for approval, the operator approves it in the host\'s own permission prompt, or with the typed reply the hook shows them. With nobody at the prompt, the action waits quietly: do not run it, carry on with other work, and tell the person it is waiting. Marrow sends the account owner a one-tap link only for actions the owner approves personally, to reverse the owner\'s own decline when asked, or when the owner turned on unattended pings. Never ask anyone to log in to a dashboard to approve, and never report, write, or claim an approval yourself. Retry the held action only after the approval or when the operator asks.'
+    ? '\n- Approvals: use the host prompt or typed reply; if unattended, wait quietly without running and tell the user. Never ask for a dashboard login or self-approve.'
     : '';
   return `${MARROW_BLOCK_START}
 ## Marrow Passive Agent Memory
 
-Marrow should run passively after install:
-
-- Use MCP plus these instructions in every workspace: \`npx -y --package=${MCP_PACKAGE_SPEC} marrow-mcp setup\`.
-- Leave \`MARROW_TOOL_PROFILE\` unset for the 17-tool primary surface. Set \`MARROW_TOOL_PROFILE=core\` or \`MARROW_TOOL_PROFILE=full\` only as an explicit opt-in; backend plans and permissions still enforce access to every visible tool.
-- Use SDK passive runtime in owned Node processes: \`createPassiveRuntime().install()\`.
-- Native Claude hooks install only when \`.claude\` is present. Codex native hooks install into \`.codex/hooks.json\`; Cursor and Composer use \`.cursor/hooks.json\`; Cline uses non-overwriting executable files under \`.clinerules/hooks/\`; Windsurf uses \`.windsurf/hooks.json\`; Gemini CLI uses \`.gemini/settings.json\`; Grok uses trusted global \`~/.grok/hooks/marrow.json\`. Restart the host, enable/review hooks, disable Windsurf Restricted Mode where native hooks are required, and trust the workspace before claiming runtime coverage. The governed wrapper remains an explicit bounded fallback. Hermes, OpenClaw, and custom hosts need a bounded event adapter.
-- Keep passive token/model usage proof enabled. Empty savings stay zero until observed model usage lands. Do not invent token, cost, or time savings.
-- Before risky work, use Marrow's decision brief or passive prompt hook.
-- After activate writes MCP or hooks, restart this harness, then run \`npx @getmarrow/install@latest doctor --self-test\`. Do not claim Marrow is live in a process that has not reloaded.
-- First turn: tell the owner the gate is live and empty savings are honest. The next deploy, merge, or publish must go through Marrow.
-- Cursor and Composer use configured native hooks after restart and \`/hooks\` trust review. Cline uses its configured PreToolUse, PostToolUse, and TaskCancel hooks only after Enable Hooks, restart, executable trust, and workspace trust; TaskComplete is not claimed as current coverage. Windsurf uses configured native pre-action, success-result, and response-closeout hooks only after restart, trust review, and leaving Restricted Mode. Gemini CLI uses configured ${geminiHooks} hooks only after restart and project fingerprint review and approval in \`/hooks panel\`; explicit user disablement is preserved. Grok uses global native PreToolUse, PostToolUse/PostToolUseFailure, and one nonblocking Stop closeout only after restart and \`/hooks\` inspection; Grok hooks remain user-toggleable. MCP tools remain on demand. Codex uses configured native hooks after restart and \`/hooks\` trust review. The governed wrapper remains an explicit bounded fallback.
-- Before the session ends, close open work with session-end auto-commit or \`marrow_commit\`. Record model usage only when the host response includes counts.
-- After meaningful work, record the outcome so future agents learn from it.
-- After Marrow blocks, warns, or requires review, use the decision trace receipt to tell the operator what changed and which recorded workflow or proof is required. Stay quiet for routine low-risk work.${approvals}
-- Check health with \`marrow_agent_status\` or \`GET /v1/agent/status\`.
-- When status/runtime returns a \`client_update\` notice, tell the operator and use its exact update and verification commands only when local change policy permits.
-
-Required environment:
-
-- \`MARROW_API_KEY\`
-- Optional: \`MARROW_BASE_URL\`, \`MARROW_FLEET_AGENT_ID\`, \`MARROW_CLIENT\`
-- Optional: \`MARROW_PASSIVE_TOKEN_USAGE=false\` disables compact provider usage capture when needed.
+- Setup: \`npx -y --package=${MCP_PACKAGE_SPEC} marrow-mcp setup\` (leave \`MARROW_TOOL_PROFILE\` unset). Restart the host after install/update, then run \`npx @getmarrow/install@latest doctor --self-test\` before claiming live.
+- Hooks: Claude (\`.claude/settings.json\`), Codex (\`.codex/hooks.json\`), Cursor (\`.cursor/hooks.json\`), Cline (\`.clinerules/hooks/\`), Windsurf (\`.windsurf/hooks.json\`), Gemini (\`.gemini/settings.json\`), Grok (\`~/.grok/hooks/marrow.json\`), Antigravity CLI (\`~/.gemini/config/hooks.json\`, \`~/.gemini/config/mcp_config.json\`).
+- Quiet & honest: keep passive token/model usage proof enabled; empty savings stay zero until observed—never invent savings. Stay quiet on routine low-risk work; surface the trace receipt on block, warn, or review.${approvals}
+- Closeout: close open work with \`marrow_commit\` or session-end auto-commit, check \`marrow_agent_status\`, and report \`client_update\`. Env: \`MARROW_API_KEY\`.
 ${MARROW_BLOCK_END}`;
 }
 
@@ -4518,13 +4499,35 @@ function selfTestDecisionId(data) {
   return typeof decisionId === 'string' && decisionId ? decisionId : undefined;
 }
 
-// How the isolated loop-guard self-test starts the pinned MCP (F-2b). POSIX: `npx`, as before.
-// Windows: Node refuses to spawn a .cmd file without a shell (EINVAL), and a shell command line
-// built from paths would be an injection risk, so the running node starts npm's own npx-cli.js
-// (next to node, the same layout npmInvocation uses for npm-cli.js) with the arguments as an array.
-// No shell, no .cmd. When npx-cli.js is not there the self-test fails closed: it is never skipped.
-// `platform` and `execPath` are test seams; a real host reads process.platform and process.execPath.
-function loopGuardInvocation(version, { platform = process.platform, execPath = process.execPath } = {}) {
+// How the isolated loop-guard self-test starts the pinned MCP (F-2b + 0.1.86 local runtime).
+// Prefers the verified local runtime copy (~/.marrow/runtime/mcp/<ver>/node_modules/@getmarrow/mcp/dist/cli.js)
+// when installed and integrity-verified, avoiding npx startup latency and PATH lookups. Falls back
+// to `npx` (POSIX) or npm's own npx-cli.js beside node (Windows, no shell, no .cmd) when the local
+// runtime is not yet installed. `platform`, `execPath`, `home`, `integrity`, and `mcpRuntime` are
+// test/caller seams; a real host reads process.platform and process.execPath.
+function loopGuardInvocation(version, {
+  platform = process.platform,
+  execPath = process.execPath,
+  home = null,
+  integrity = null,
+  mcpRuntime = null,
+} = {}) {
+  let localBin = null;
+  if (mcpRuntime && mcpRuntime.version === version && ['present', 'installed', 'verified'].includes(mcpRuntime.state) && typeof mcpRuntime.bin === 'string' && mcpRuntime.bin) {
+    try {
+      if (fs.statSync(mcpRuntime.bin).isFile()) localBin = mcpRuntime.bin;
+    } catch {
+      localBin = null;
+    }
+  }
+  if (!localBin && home) {
+    const expectedIntegrity = integrity || (version === MCP_ADAPTER_VERSION ? MCP_ADAPTER_INTEGRITY : null);
+    const verified = expectedIntegrity ? verifyMcpRuntime(home, version, expectedIntegrity, { platform }) : null;
+    if (verified && typeof verified.bin === 'string' && verified.bin) localBin = verified.bin;
+  }
+  if (localBin) {
+    return { command: execPath, args: [localBin, 'loop-guard-self-test'] };
+  }
   const args = ['-y', `--package=@getmarrow/mcp@${version}`, 'marrow-mcp', 'loop-guard-self-test'];
   if (platform !== 'win32') return { command: 'npx', args };
   const cli = path.join(path.dirname(execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js');
@@ -4540,7 +4543,14 @@ function loopGuardInvocation(version, { platform = process.platform, execPath = 
 
 function runLoopGuardSelfTest(options = {}) {
   const target = executableMcpTarget(options);
-  const planned = loopGuardInvocation(target.version, { platform: options.loopGuardPlatform, execPath: options.loopGuardExecPath });
+  const runtimeHome = options.home || process.env.HOME || process.env.USERPROFILE || os.homedir();
+  const planned = loopGuardInvocation(target.version, {
+    platform: options.loopGuardPlatform,
+    execPath: options.loopGuardExecPath,
+    home: runtimeHome,
+    integrity: target.integrity || null,
+    mcpRuntime: options.mcpRuntime || null,
+  });
   if (!planned.command) throw new Error(`MCP ${target.version} isolated loop-guard self-test failed: ${planned.reason}`);
   const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), 'marrow-install-loop-guard-'));
   const { command, args } = planned;
@@ -4771,9 +4781,21 @@ async function runSelfTest(options) {
     throw new Error(`self-test commit did not complete after ${SELF_TEST_WRITE_ATTEMPTS} attempts (last: ${commit.failed})`);
   }
 
-  const status = await requestJson(`${baseUrl}/v1/agent/status`, { headers });
-  const context = await requestJson(`${baseUrl}/v1/agent/context`, { headers })
-    .catch(() => null);
+  const [status, context, performance, valueProof] = await Promise.all([
+    requestJson(`${baseUrl}/v1/agent/status`, { headers }),
+    requestJson(`${baseUrl}/v1/agent/context`, { headers })
+      .catch(() => null),
+    requestJson(`${baseUrl}/v1/analytics/agent-performance?period=7`, { headers })
+      .catch((error) => ({
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      })),
+    requestJson(`${baseUrl}/v1/agent/value/proof?period_days=30`, { headers })
+      .catch((error) => ({
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      })),
+  ]);
   const toolProfile = buildMcpToolProfileReport(
     options.toolProfile,
     status.mcp_tool_profile,
@@ -4808,11 +4830,6 @@ async function runSelfTest(options) {
   const serverIdentity = serverAgentIdentity(status, runtime);
   const activationAgentId = configuredAgentId || serverIdentity.agent_id || '';
   const activationIdentityUnresolved = Boolean(options.activation && !activationAgentId);
-  const performance = await requestJson(`${baseUrl}/v1/analytics/agent-performance?period=7`, { headers })
-    .catch((error) => ({
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    }));
   const firstValueResult = await selfTestWrite(`${baseUrl}/v1/agent/first-value`, {
     method: 'POST',
     headers,
@@ -4845,11 +4862,6 @@ async function runSelfTest(options) {
     throw new Error(`self-test first-value did not complete after ${SELF_TEST_WRITE_ATTEMPTS} attempts (last: ${firstValueResult.failed})`);
   }
   const firstValue = firstValueResult;
-  const valueProof = await requestJson(`${baseUrl}/v1/agent/value/proof?period_days=30`, { headers })
-    .catch((error) => ({
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    }));
   const tokenValueProof = buildTokenValueProof(valueProof);
   const firstValueSignal = buildFirstValueSignal(status, runtime, performance, firstValue, tokenValueProof);
   const installValueMoment = buildInstallValueMoment(firstValueSignal, status, runtime, performance, firstValue, tokenValueProof);
@@ -6309,6 +6321,7 @@ module.exports = {
   runLoopGuardSelfTest,
   loopGuardInvocation,
   runCli,
+  passiveInstructions,
   passiveRuntimeSource,
   inspectSdkDependency,
   inspectMcpProcesses,
