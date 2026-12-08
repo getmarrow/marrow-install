@@ -2,6 +2,16 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.85
+
+v0.1.85. The MCP pin: v0.1.85 installs MCP `3.9.120` (source `be05cff94bbd4fd8694984b2b80f4a6c5fae27ce`, packed integrity `sha512-j+5e1fjPgl6leWaWcv9pmJzU2p/IwkRREp54mAriELUG2d3JicqkIubVY5/+lUheg4iBPTZPGY/CFKhzeVFK+g==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
+
+- **MCP 3.9.120, SDK 3.8.1 unchanged.** The hooks this installer writes come from `@getmarrow/mcp` 3.9.120, which uses `@getmarrow/sdk` 3.8.1. What changed in the MCP is in the 3.9.120 entry of the [MCP CHANGELOG](https://github.com/getmarrow/marrow-mcp/blob/master/CHANGELOG.md).
+- **Agent identity preserved across all non-maintenance modes.** Recorded and eligible pre-record `MARROW_FLEET_AGENT_ID` entries are now preserved on `--dry-run`, `activate`, `--yes`, bare install, `update`, `repair`, and `doctor` (only explicit `--agent-id` overrides). Extra operator-configured env vars in `mcpServers.marrow.env` are preserved while `MARROW_API_KEY` is never inlined.
+- **First-class Antigravity CLI (`agy`) support without false Gemini CLI detection.** Antigravity CLI is now detected cleanly, writes `0600` MCP config (`~/.gemini/config/mcp_config.json`) and lifecycle hooks (`~/.gemini/config/hooks.json` or `.agents/hooks.json` via the verified local runtime), and no longer triggers spurious Gemini CLI `.gemini/settings.json` writes.
+- **Project-scoped `uninstall` preserves user-wide Grok and Antigravity config.** User-wide `~/.grok/hooks/marrow.json` and `~/.gemini/config/*` are removed only on home/global (`--global` / `--all`) uninstall.
+- **Secret-handling, atomic write, and CLI usage hardening.** `ensureOwnerApiKey` rejects CR/LF in keys and replaces blank `MARROW_API_KEY=` lines in place; Hermes key storage skips `--key` CLI args and failed self-tests; `update-path` atomic writes use random temp suffixes and mask group/world write bits; activation telemetry errors preserve HTTP status/detail; `report.detected` includes `cline`, `windsurf`, `gemini`, `antigravity`, and `hermes`; `--help` documents `verify`, `control`, `--remove-user-duplicate`, and `update` vs `--repair`.
+
 ## v0.1.84
 
 v0.1.84. The MCP pin: v0.1.84 installs MCP `3.9.119` (source `b4f6baa5d748172080a388b589290fb5a8805dd6`, packed integrity `sha512-vMir0NSjhwljLr5Dvmuh8bzMoBvaUKG5eAMnHyUAjT9nfzZ/nAoz0IgH3merwqgYeWpL9yb8a/G1ufgYzaxxug==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).

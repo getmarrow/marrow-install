@@ -1,0 +1,55 @@
+{
+  "package": "@getmarrow/mcp",
+  "version": "3.9.120",
+  "source": "marrow-mcp",
+  "source_sha": "be05cff94bbd4fd8694984b2b80f4a6c5fae27ce",
+  "integrity": "sha512-j+5e1fjPgl6leWaWcv9pmJzU2p/IwkRREp54mAriELUG2d3JicqkIubVY5/+lUheg4iBPTZPGY/CFKhzeVFK+g==",
+  "note": "dist/ files of the 3.9.120 tarball packed from marrow-mcp be05cff9 (published @getmarrow/mcp@3.9.120), byte for byte. The release chain re-verifies the pin against the published tarball before the installer is published.",
+  "files": {
+    "own-tool.js": {
+      "from": "dist/own-tool.js",
+      "sha256": "1a7bd8375bcd62f22f01591faf406706dbaf8c56bb3d7f4ed5434cffd5773202",
+      "bytes": 10244
+    },
+    "tool-catalog.js": {
+      "from": "dist/tool-catalog.js",
+      "sha256": "823e8bac0015e9cc734f896c953e94c1b943590ee817fd95d9c241db5e400bb8",
+      "bytes": 57336
+    },
+    "model-usage.js": {
+      "from": "dist/model-usage.js",
+      "sha256": "0a137816c97316e32056b8c8de54a720f9062dda6b88ddfd3ef99571497f0764",
+      "bytes": 4937
+    },
+    "redact.js": {
+      "from": "dist/redact.js",
+      "sha256": "ac2b82dba2eee8c3b78fd3856db2597130b3a0162243c8fcded16a903a4beece",
+      "bytes": 18673
+    },
+    "own-server-identity.js": {
+      "from": "dist/own-server-identity.js",
+      "sha256": "cd7b10735f079ed714dca4b29161d50764fbceaf87057f8af3a43c87099ace8d",
+      "bytes": 59063
+    },
+    "codex-plugins.js": {
+      "from": "dist/codex-plugins.js",
+      "sha256": "b25ac721e5743da39d9ad4b7213ba871ca3c174a2a4a72760e823c7ec14ea4b7",
+      "bytes": 10036
+    },
+    "codex-plugin-pins.js": {
+      "from": "dist/codex-plugin-pins.js",
+      "sha256": "96bc55b6ed323490d9ea946e42c2aea0e66f115f411e90211c2aea25cca8406d",
+      "bytes": 5487
+    },
+    "host-session.js": {
+      "from": "dist/host-session.js",
+      "sha256": "b361b4da63968452cb032fd44bec53affa6059f931b2788e862230c65c695f1d",
+      "bytes": 32498
+    },
+    "key-class.js": {
+      "from": "dist/key-class.js",
+      "sha256": "57786679da9141450f518be9c51f32ccbfde755c71b8ebe88c98494b8d486317",
+      "bytes": 2008
+    }
+  }
+}
