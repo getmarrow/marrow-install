@@ -3177,11 +3177,39 @@ function upsertMcpServerConfig(filePath, options = {}) {
   const env = { MARROW_BASE_URL: baseUrl };
   if (keptAgentId) env.MARROW_FLEET_AGENT_ID = keptAgentId;
   if (configuredProfile !== 'unset') env.MARROW_TOOL_PROFILE = configuredProfile;
-  for (const [key, value] of Object.entries(existingEnv)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-    if (key === 'MARROW_API_KEY' || key === 'MARROW_KEY' || key === 'MARROW_BASE_URL'
-      || key === 'MARROW_FLEET_AGENT_ID' || key === 'MARROW_TOOL_PROFILE') continue;
-    if (typeof value === 'string') env[key] = value;
+  // Preserve only an explicit allowlist of safe operator env vars. Never copy
+  // process-execution/trust-boundary vars (HOME, NODE_OPTIONS, LD_PRELOAD, PATH,
+  // BASH_ENV, proxies, etc.) or secrets (case-insensitive), and keep Cursor's
+  // .cursor/mcp.json strictly within own-server-identity SERVER_ENV_KEYS.
+  const isCursorMcp = /(?:^|[\\/])\.cursor[\\/]mcp\.json$/i.test(filePath);
+  if (!isCursorMcp) {
+    const SAFE_MCP_ENV_KEYS = new Set([
+      'MARROW_CLIENT',
+      'MARROW_PASSIVE_TOKEN_USAGE',
+      'MARROW_PASSIVE_VALUE_REPORT',
+      'MARROW_VALUE_REPORT_PERIOD',
+      'MARROW_AGENT_RUNTIME',
+      'MARROW_WORKFLOW_GATE',
+      'MARROW_REQUIRE_OUTCOME_CLOSURE',
+      'MARROW_PASSIVE_BRIEF',
+    ]);
+    const HOME_ONLY_MCP_ENV_KEYS = new Set([
+      'MARROW_ENFORCEMENT_MODE',
+      'NODE_EXTRA_CA_CERTS',
+      'SSL_CERT_FILE',
+      'SSL_CERT_DIR',
+    ]);
+    const homeBase = options.home ? path.resolve(options.home) : (options.preRecordScope?.home ? path.resolve(options.preRecordScope.home) : '');
+    const resolvedDir = path.dirname(path.resolve(filePath));
+    const isHomeConfig = Boolean(homeBase) && (resolvedDir === homeBase || resolvedDir === path.join(homeBase, '.gemini', 'config'));
+    for (const [key, value] of Object.entries(existingEnv)) {
+      if (typeof value !== 'string') continue;
+      const upper = key.toUpperCase();
+      if (upper === 'MARROW_API_KEY' || upper === 'MARROW_KEY') continue;
+      if (SAFE_MCP_ENV_KEYS.has(key) || (isHomeConfig && HOME_ONLY_MCP_ENV_KEYS.has(key))) {
+        env[key] = value;
+      }
+    }
   }
   // The server starts the verified local runtime (it installs the pinned copy itself when it is
   // missing), never npx from the project directory: a copy planted there would otherwise become
@@ -3639,6 +3667,7 @@ function buildPlan(detection, options) {
           type: 'json-transform',
           path: detection.paths.antigravityHooks,
           root: detection.rootIsHome ? detection.home : detection.root,
+          mode: 0o600,
           label: 'Antigravity CLI native hooks',
           transform: (filePath) => localize(retarget(upsertAntigravityHooks(filePath)), filePath),
         });

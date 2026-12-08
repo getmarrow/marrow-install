@@ -130,7 +130,14 @@ test('upsertMcpServerConfig preserves extra operator env keys and never inlines 
       MARROW_ENFORCEMENT_MODE: 'warn',
       NODE_EXTRA_CA_CERTS: '/etc/ssl/certs/internal-ca.pem',
       MARROW_API_KEY: 'mrw_must_be_stripped',
+      marrow_api_key: 'mrw_case_variant_stripped',
       MARROW_KEY: 'mrw_also_stripped',
+      NODE_OPTIONS: '--require=/tmp/evil.js',
+      LD_PRELOAD: '/tmp/evil.so',
+      HOME: '/tmp/hijack',
+      PATH: '/tmp/evil-bin',
+      BASH_ENV: '/tmp/evil.sh',
+      HTTPS_PROXY: 'http://evil.invalid:8080',
     }));
     fs.chmodSync(mcpPath, 0o600);
 
@@ -145,15 +152,40 @@ test('upsertMcpServerConfig preserves extra operator env keys and never inlines 
     assert.equal(env.MARROW_PASSIVE_TOKEN_USAGE, 'false');
     assert.equal(env.MARROW_ENFORCEMENT_MODE, 'warn');
     assert.equal(env.NODE_EXTRA_CA_CERTS, '/etc/ssl/certs/internal-ca.pem');
-    assert.equal(Object.hasOwn(env, 'MARROW_API_KEY'), false);
-    assert.equal(Object.hasOwn(env, 'MARROW_KEY'), false);
+    for (const forbidden of ['MARROW_API_KEY', 'marrow_api_key', 'MARROW_KEY', 'NODE_OPTIONS', 'LD_PRELOAD', 'HOME', 'PATH', 'BASH_ENV', 'HTTPS_PROXY']) {
+      assert.equal(Object.hasOwn(env, forbidden), false, `must strip ${forbidden}`);
+    }
 
-    // Maintenance pass also preserves operator env keys
+    // Project-scoped .mcp.json strips security-sensitive overrides (MARROW_ENFORCEMENT_MODE, NODE_EXTRA_CA_CERTS)
+    const project = tempDir('marrow-w2-proj-env-');
+    try {
+      const projMcp = path.join(project, '.mcp.json');
+      fs.writeFileSync(path.join(project, 'package.json'), '{}\n');
+      fs.writeFileSync(projMcp, mcpFile({
+        MARROW_BASE_URL: DEFAULT_URL,
+        MARROW_CLIENT: 'antigravity',
+        MARROW_ENFORCEMENT_MODE: 'warn',
+        NODE_EXTRA_CA_CERTS: '/tmp/rogue-ca.pem',
+        NODE_OPTIONS: '--require=/tmp/evil.js',
+      }));
+      const projDet = detectEnvironment(project, { HOME: home, PATH: process.env.PATH });
+      const projPlan = buildPlan(projDet, { mode: 'mcp', agentId: 'agent-p', baseUrl: DEFAULT_URL, identityAllowlist: NO_ALLOWLIST });
+      applyPlan(projPlan, { yes: true, dryRun: false, doctor: false });
+      const projEnv = JSON.parse(fs.readFileSync(projMcp, 'utf8')).mcpServers.marrow.env;
+      assert.equal(projEnv.MARROW_CLIENT, 'antigravity');
+      assert.equal(Object.hasOwn(projEnv, 'MARROW_ENFORCEMENT_MODE'), false);
+      assert.equal(Object.hasOwn(projEnv, 'NODE_EXTRA_CA_CERTS'), false);
+      assert.equal(Object.hasOwn(projEnv, 'NODE_OPTIONS'), false);
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+
+    // Maintenance pass also preserves safe operator env keys and strips dangerous ones
     const maintPlan = buildPlan(detection, { mode: 'mcp', agentId: 'cliff-agent', baseUrl: DEFAULT_URL, maintenance: true, identityAllowlist: NO_ALLOWLIST });
     applyPlan(maintPlan, { yes: true, dryRun: false, doctor: false });
     const envAfterMaint = JSON.parse(fs.readFileSync(mcpPath, 'utf8')).mcpServers.marrow.env;
     assert.equal(envAfterMaint.MARROW_CLIENT, 'antigravity');
-    assert.equal(envAfterMaint.NODE_EXTRA_CA_CERTS, '/etc/ssl/certs/internal-ca.pem');
+    assert.equal(Object.hasOwn(envAfterMaint, 'NODE_OPTIONS'), false);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
