@@ -57,11 +57,11 @@ for (const name of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_S
 for (const name of Object.keys(process.env)) {
   if (/^npm_config_/i.test(name)) delete process.env[name];
 }
-// A harness executable on the operator's PATH (`hermes`, `claude`, `agy`, `gemini`) is a detection signal. Tests
+// A harness executable on the operator's PATH (`hermes`, `claude`, `agy`, `gemini`, `cursor`, `codex`, `windsurf`) is a detection signal. Tests
 // must not depend on what this machine has installed. A PATH directory holding one is replaced
 // by a directory of links to everything else in it, because node, npm and npx often live next
 // to `claude`.
-const HARNESS_EXECUTABLES = ['hermes', 'claude', 'agy', 'gemini'];
+const HARNESS_EXECUTABLES = ['hermes', 'claude', 'agy', 'gemini', 'cursor', 'codex', 'windsurf'];
 const pathShimRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'marrow-install-test-path-'));
 process.env.PATH = String(process.env.PATH || '').split(path.delimiter).map((directory, index) => {
   if (!directory || !HARNESS_EXECUTABLES.some((name) => fs.existsSync(path.join(directory, name)))) return directory;

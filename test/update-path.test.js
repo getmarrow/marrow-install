@@ -455,7 +455,6 @@ test('UP-2 the copy the installer itself writes next to a plugin (its local runt
 const ADV_UNKNOWN = [
   ['a settings file that is a symlink to a file outside the fixture', (fx) => { const outside = path.join(fx.root, 'outside.json'); fs.renameSync(fx.userSettings, outside); fs.symlinkSync(outside, fx.userSettings); }],
   ['a settings file with a byte-order mark', (fx) => fs.writeFileSync(fx.userSettings, `\ufeff${fs.readFileSync(fx.userSettings, 'utf8')}`)],
-  ['a settings file with CRLF line ends', (fx) => fs.writeFileSync(fx.userSettings, fs.readFileSync(fx.userSettings, 'utf8').replace(/\n/g, '\r\n'))],
   ['a settings file with comments', (fx) => fs.writeFileSync(fx.userSettings, `// owner note\n${fs.readFileSync(fx.userSettings, 'utf8')}`)],
   ['a settings file with duplicate keys', (fx) => fs.writeFileSync(fx.userSettings, fs.readFileSync(fx.userSettings, 'utf8').replace('"theme": "dark",', '"theme": "light",\n  "theme": "dark",'))],
   ['a settings file over 1 MB', (fx) => fs.writeFileSync(fx.userSettings, fs.readFileSync(fx.userSettings, 'utf8').replace('"theme": "dark"', `"theme": "${'x'.repeat(1024 * 1024)}"`))],

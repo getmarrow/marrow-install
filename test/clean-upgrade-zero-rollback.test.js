@@ -4,13 +4,16 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { PassThrough } = require('node:stream');
 const test = require('node:test');
 
 const PINS = require('../src/pins');
 const pkg = require('../package.json');
 const {
   buildPlan,
+  confirmUserWide,
   detectEnvironment,
+  detectedClient,
   install,
   installSummaryLines,
   inspectMcpProcesses,
@@ -19,6 +22,7 @@ const {
   parseArgs,
   readManagedRoots,
   recordManagedRoot,
+  refreshHomeManagedConfigs,
   refreshManagedRoots,
   runCli,
   runPostPluginUpdate,
@@ -37,7 +41,9 @@ const {
   runtimeDir,
   runtimeRoot,
   verifyMcpRuntime,
+  writeMinRuntimeVersion,
 } = require('../src/mcp-runtime');
+const { classifyInstall, runUpdatePath } = require('../src/update-path');
 const { fixture: pluginFixture, cleanup: cleanupPluginFixture } = require('./support/update-path-fixture');
 
 const PIN = PINS.MCP_ADAPTER_VERSION;
@@ -741,6 +747,476 @@ test('Barvis F3: removeOtherRuntimes refuses to delete anything when ~/.marrow o
 
     assert.deepEqual(removeOtherRuntimes(homeC, PIN), []);
     assert.equal(fs.existsSync(path.join(homeC, '.marrow', 'runtime', 'mcp', OLD)), true, 'loose-mode .marrow ancestor must abort removal');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('P0-1: refreshHomeManagedConfigs refreshes all 5 missed user-level configs, preserves non-Marrow entries, fails safely on invalid JSON, and honors skipHomeConfigs & dir safety', () => {
+  const base = tempDir('marrow-home-5configs-');
+  const home = path.join(base, 'home');
+  const outside = path.join(base, 'outside');
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(outside, { recursive: true, mode: 0o700 });
+    deadRegistryHome(home);
+
+    const cursorHooks = path.join(home, '.cursor', 'hooks.json');
+    const codexHooks = path.join(home, '.codex', 'hooks.json');
+    const windsurfHooks = path.join(home, '.windsurf', 'hooks.json');
+    const geminiSettings = path.join(home, '.gemini', 'settings.json');
+    const agyIdeMcp = path.join(home, '.gemini', 'antigravity', 'mcp_config.json');
+
+    for (const file of [cursorHooks, codexHooks, windsurfHooks, geminiSettings, agyIdeMcp]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    }
+
+    fs.writeFileSync(cursorHooks, JSON.stringify({
+      version: 1,
+      ownerSetting: 'keep-cursor',
+      hooks: {
+        preToolUse: [
+          { command: 'echo owner-cursor-pre', matcher: 'Shell' },
+          { command: `npx -y --package=@getmarrow/mcp@${OLD} marrow-mcp cursor-pre-action-hook`, matcher: '*' },
+        ],
+      },
+    }, null, 2) + '\n');
+
+    fs.writeFileSync(codexHooks, JSON.stringify({
+      ownerCodex: true,
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo owner-codex-pre' }] },
+          { matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${OLD} marrow-mcp codex-pre-action-hook` }] },
+        ],
+      },
+    }, null, 2) + '\n');
+
+    fs.writeFileSync(windsurfHooks, JSON.stringify({
+      ownerWindsurf: 'kept',
+      hooks: {
+        pre_run_command: [
+          { command: 'echo owner-windsurf-pre', show_output: true },
+          { command: `npx -y --package=@getmarrow/mcp@${OLD} marrow-mcp windsurf-pre-action-hook`, show_output: false },
+        ],
+      },
+    }, null, 2) + '\n');
+
+    fs.writeFileSync(geminiSettings, JSON.stringify({
+      theme: 'Google',
+      hooks: {
+        BeforeTool: [
+          { matcher: 'shell', hooks: [{ name: 'owner-lint', type: 'command', command: 'echo owner-gemini' }] },
+          { matcher: '*', hooks: [{ name: 'marrow-before-tool', type: 'command', command: `npx -y --package=@getmarrow/mcp@${OLD} marrow-mcp gemini-pre-action-hook` }] },
+        ],
+      },
+    }, null, 2) + '\n');
+
+    fs.writeFileSync(agyIdeMcp, JSON.stringify({
+      editorKeep: 42,
+      mcpServers: {
+        marrow: {
+          command: 'npx',
+          args: ['-y', `--package=@getmarrow/mcp@${OLD}`, 'marrow-mcp'],
+          env: { MARROW_BASE_URL: 'https://api.getmarrow.ai', MARROW_CLIENT: 'antigravity' },
+        },
+        otherServer: { command: 'node', args: ['other.js'] },
+      },
+    }, null, 2) + '\n', { mode: 0o600 });
+
+    // skipHomeConfigs: true must change nothing.
+    const skipped = refreshHomeManagedConfigs(home, { skipHomeConfigs: true });
+    assert.deepEqual(skipped, []);
+    assert.ok(fs.readFileSync(cursorHooks, 'utf8').includes(OLD));
+
+    // Normal refresh updates all 5 configs to PIN while preserving all non-Marrow entries.
+    const changes = refreshHomeManagedConfigs(home, {});
+    const appliedPaths = new Set(changes.filter((c) => c.applied).map((c) => c.path));
+    for (const file of [cursorHooks, codexHooks, windsurfHooks, geminiSettings, agyIdeMcp]) {
+      assert.equal(appliedPaths.has(file), true, `expected refresh of ${file}`);
+      const text = fs.readFileSync(file, 'utf8');
+      assert.equal(text.includes(OLD), false, `${file} must no longer reference ${OLD}`);
+      assert.ok(text.includes(PIN), `${file} must reference ${PIN}`);
+    }
+
+    const parsedCursor = JSON.parse(fs.readFileSync(cursorHooks, 'utf8'));
+    assert.equal(parsedCursor.ownerSetting, 'keep-cursor');
+    assert.ok(parsedCursor.hooks.preToolUse.some((h) => h.command === 'echo owner-cursor-pre'));
+
+    const parsedCodex = JSON.parse(fs.readFileSync(codexHooks, 'utf8'));
+    assert.equal(parsedCodex.ownerCodex, true);
+    assert.ok(parsedCodex.hooks.PreToolUse.some((g) => g.hooks.some((h) => h.command === 'echo owner-codex-pre')));
+
+    const parsedWindsurf = JSON.parse(fs.readFileSync(windsurfHooks, 'utf8'));
+    assert.equal(parsedWindsurf.ownerWindsurf, 'kept');
+    assert.ok(parsedWindsurf.hooks.pre_run_command.some((h) => h.command === 'echo owner-windsurf-pre'));
+
+    const parsedGemini = JSON.parse(fs.readFileSync(geminiSettings, 'utf8'));
+    assert.equal(parsedGemini.theme, 'Google');
+    assert.ok(parsedGemini.hooks.BeforeTool.some((g) => g.hooks.some((h) => h.name === 'owner-lint')));
+
+    const parsedAgy = JSON.parse(fs.readFileSync(agyIdeMcp, 'utf8'));
+    assert.equal(parsedAgy.editorKeep, 42);
+    assert.deepEqual(parsedAgy.mcpServers.otherServer, { command: 'node', args: ['other.js'] });
+    if (process.platform !== 'win32') {
+      assert.equal(fs.lstatSync(agyIdeMcp).mode & 0o777, 0o600);
+    }
+
+    // Invalid JSON in one config fails safely (untouched) while sibling valid config still refreshes.
+    const invalidRaw = `{ "hooks": { "preToolUse": [ "@getmarrow/mcp@${OLD}" `;
+    fs.writeFileSync(cursorHooks, invalidRaw);
+    fs.writeFileSync(codexHooks, JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${OLD} marrow-mcp codex-pre-action-hook` }] }] },
+    }, null, 2) + '\n');
+    const afterInvalid = refreshHomeManagedConfigs(home, {});
+    assert.equal(fs.readFileSync(cursorHooks, 'utf8'), invalidRaw, 'invalid JSON file stays byte-identical');
+    assert.ok(afterInvalid.some((c) => c.path === codexHooks && c.applied), 'valid sibling config still refreshes');
+
+    // Non-Marrow file is never touched.
+    const nonMarrowWindsurf = JSON.stringify({ hooks: { pre_run_command: [{ command: 'echo owner-only' }] } }, null, 2) + '\n';
+    fs.writeFileSync(windsurfHooks, nonMarrowWindsurf);
+    refreshHomeManagedConfigs(home, {});
+    assert.equal(fs.readFileSync(windsurfHooks, 'utf8'), nonMarrowWindsurf);
+
+    // Security checks: symlinked file and world-writable parent dir are skipped safely.
+    const outsideFile = path.join(outside, 'decoy.json');
+    const oldDecoy = JSON.stringify({ mcpServers: { marrow: { command: 'npx', args: ['-y', `--package=@getmarrow/mcp@${OLD}`, 'marrow-mcp'] } } }, null, 2) + '\n';
+    fs.writeFileSync(outsideFile, oldDecoy);
+    fs.rmSync(agyIdeMcp);
+    fs.symlinkSync(outsideFile, agyIdeMcp);
+    if (process.platform !== 'win32') {
+      fs.writeFileSync(codexHooks, JSON.stringify({
+        hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${OLD} marrow-mcp codex-pre-action-hook` }] }] },
+      }, null, 2) + '\n');
+      fs.chmodSync(path.join(home, '.codex'), 0o777);
+    }
+    refreshHomeManagedConfigs(home, {});
+    assert.equal(fs.readFileSync(outsideFile, 'utf8'), oldDecoy, 'symlink target must not be modified');
+    if (process.platform !== 'win32') {
+      assert.ok(fs.readFileSync(codexHooks, 'utf8').includes(OLD), 'world-writable parent dir must be skipped');
+      fs.chmodSync(path.join(home, '.codex'), 0o700);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('P0-2: classifyInstall accepts valid JSON with harmless whitespace/key-order formatting and still rejects duplicate keys', () => {
+  const variants = [
+    ['4-space indent', (obj) => `${JSON.stringify(obj, null, 4)}\n`],
+    ['compact single-line JSON', (obj) => JSON.stringify(obj)],
+    ['CRLF line endings', (obj) => `${JSON.stringify(obj, null, 2)}\n`.replace(/\n/g, '\r\n')],
+    ['missing trailing newline', (obj) => JSON.stringify(obj, null, 2)],
+    ['reordered top-level keys', (obj) => {
+      const reordered = {};
+      for (const key of Object.keys(obj).reverse()) reordered[key] = obj[key];
+      return `${JSON.stringify(reordered, null, 2)}\n`;
+    }],
+  ];
+  for (const [label, format] of variants) {
+    const fx = pluginFixture({ scope: 'project', duplicate: true });
+    try {
+      const settingsFile = fx.scopeFile.project;
+      const original = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      fs.writeFileSync(settingsFile, format(original));
+      const found = classifyInstall({ home: fx.home, project: fx.project });
+      assert.equal(found.kind, 'plugin', `${label}: expected kind=plugin, got ${JSON.stringify(found)}`);
+      assert.equal(found.scope, 'project', label);
+      assert.equal(found.copies.length, 1, label);
+
+      // End-to-end runUpdatePath succeeds and removes the project duplicate cleanly while preserving owner keys.
+      const lines = [];
+      const prevExit = process.exitCode;
+      const res = runUpdatePath({ home: fx.home, cwd: fx.project }, { env: { PATH: fx.bin, HOME: fx.home }, out: (l) => lines.push(l) });
+      const code = process.exitCode;
+      process.exitCode = prevExit;
+      assert.equal(res.kind, 'plugin', `${label}: ${lines.join('\n')}`);
+      assert.equal(code, 0, `${label}: ${lines.join('\n')}`);
+      const after = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      assert.equal(after.enabledPlugins['marrow@getmarrow'], true, label);
+      assert.doesNotMatch(JSON.stringify(after.hooks || {}), /marrow-mcp/, label);
+    } finally {
+      cleanupPluginFixture(fx);
+    }
+  }
+
+  // Duplicate JSON keys MUST still be rejected as kind: 'unknown'.
+  const dupFx = pluginFixture({ scope: 'user', duplicate: true });
+  try {
+    const raw = fs.readFileSync(dupFx.userSettings, 'utf8');
+    fs.writeFileSync(dupFx.userSettings, raw.replace('"theme": "dark",', '"theme": "light",\n  "theme": "dark",'));
+    const found = classifyInstall({ home: dupFx.home, project: dupFx.project });
+    assert.equal(found.kind, 'unknown');
+    assert.match(found.reason, /duplicate JSON keys/);
+  } finally {
+    cleanupPluginFixture(dupFx);
+  }
+});
+
+test('P0-3: confirmUserWide skips prompt/exit-3 for update/upgrade from ~ when Marrow is already installed user-wide, but keeps prompt for fresh user-wide installs', async () => {
+  const base = tempDir('marrow-confirm-home-');
+  const home = path.join(base, 'home');
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(home, '.git'), { recursive: true });
+
+    // 1. Fresh home (no Marrow installed yet): BOTH activate and update must refuse in non-TTY.
+    for (const argv of [['activate'], ['update'], ['upgrade']]) {
+      const output = new PassThrough();
+      const ok = await confirmUserWide({ ...parseArgs(argv, { HOME: home }), cwd: home }, { input: new PassThrough(), output });
+      assert.equal(ok, false, `fresh home ${argv.join(' ')} must refuse in non-TTY`);
+    }
+
+    // 2. Seed an existing user-wide Marrow install in `~` (.mcp.json with Marrow).
+    fs.writeFileSync(path.join(home, '.mcp.json'), JSON.stringify({
+      mcpServers: { marrow: { command: 'npx', args: ['-y', `--package=@getmarrow/mcp@${OLD}`, 'marrow-mcp'] } },
+    }, null, 2) + '\n');
+
+    // update / upgrade from ~ in non-TTY proceeds directly without prompting!
+    for (const argv of [['update'], ['upgrade'], ['--upgrade']]) {
+      const output = new PassThrough();
+      const ok = await confirmUserWide({ ...parseArgs(argv, { HOME: home }), cwd: home }, { input: new PassThrough(), output });
+      assert.equal(ok, true, `existing user-wide ${argv.join(' ')} must proceed without prompting`);
+      assert.equal(output.read(), null, `${argv.join(' ')} must not print user-wide prompt`);
+    }
+
+    // Fresh activate / --yes / --repair from ~ STILL prompts / refuses in non-TTY.
+    for (const argv of [['activate'], ['--yes'], ['--repair']]) {
+      const output = new PassThrough();
+      const ok = await confirmUserWide({ ...parseArgs(argv, { HOME: home }), cwd: home }, { input: new PassThrough(), output });
+      assert.equal(ok, false, `${argv.join(' ')} must still require explicit consent`);
+      assert.match(String(output.read()), /user-wide install has to be asked for/);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('P1: unified .min-version floor advances runtime + existing safe plugin .min-version files (mode 0600), blocks rollback across both, and ignores unsafe plugin dirs/links', () => {
+  const base = tempDir('marrow-unified-floor-');
+  const home = path.join(base, 'home');
+  const outside = path.join(base, 'outside');
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(outside, { recursive: true, mode: 0o700 });
+    deadRegistryHome(home);
+
+    // Seed existing safe plugin .min-version files at OLD under privateDirOk dirs.
+    const cursorPluginDir = path.join(home, '.marrow', 'cursor-plugin');
+    const claudePluginDataDir = path.join(home, '.claude', 'plugins', 'data', 'marrow-getmarrow');
+    const customPluginDataDir = path.join(home, '.claude', 'plugins', 'data', 'custom-marrow');
+    fs.mkdirSync(path.join(home, '.marrow'), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(cursorPluginDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(claudePluginDataDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(customPluginDataDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(path.join(home, '.marrow'), 0o700);
+    fs.chmodSync(cursorPluginDir, 0o700);
+    fs.chmodSync(claudePluginDataDir, 0o700);
+    fs.chmodSync(customPluginDataDir, 0o700);
+
+    const cursorFloor = path.join(cursorPluginDir, MIN_VERSION_FILE);
+    const claudeFloor = path.join(claudePluginDataDir, MIN_VERSION_FILE);
+    const customFloor = path.join(customPluginDataDir, MIN_VERSION_FILE);
+    fs.writeFileSync(cursorFloor, `${OLD}\n`, { mode: 0o600 });
+    fs.writeFileSync(claudeFloor, `${OLD}\n`, { mode: 0o600 });
+    // Note: customPluginDataDir has NO .min-version yet — writeMinRuntimeVersion must NOT create a stray one!
+
+    // 1. Advancing floor to PIN updates runtime .min-version AND both existing plugin .min-version files (mode 0600).
+    const res = writeMinRuntimeVersion(home, PIN, { env: { CLAUDE_PLUGIN_DATA: customPluginDataDir } });
+    assert.equal(res.version, PIN);
+    assert.equal(res.updated, true);
+    assert.equal(fs.readFileSync(minVersionPath(home), 'utf8').trim(), PIN);
+    assert.equal(fs.readFileSync(cursorFloor, 'utf8').trim(), PIN);
+    assert.equal(fs.readFileSync(claudeFloor, 'utf8').trim(), PIN);
+    assert.equal(fs.existsSync(customFloor), false, 'must not create stray .min-version in plugin dir that lacked one');
+    if (process.platform !== 'win32') {
+      assert.equal(fs.lstatSync(minVersionPath(home)).mode & 0o777, 0o600);
+      assert.equal(fs.lstatSync(cursorFloor).mode & 0o777, 0o600);
+      assert.equal(fs.lstatSync(claudeFloor).mode & 0o777, 0o600);
+    }
+
+    // 2. Raising a plugin .min-version to AHEAD unifies readMinRuntimeVersion to AHEAD and blocks downgrading back to PIN!
+    fs.writeFileSync(cursorFloor, `${AHEAD}\n`, { mode: 0o600 });
+    assert.equal(readMinRuntimeVersion(home), AHEAD);
+    const blocked = ensureMcpRuntime({
+      home,
+      version: PIN,
+      integrity: PINS.MCP_ADAPTER_INTEGRITY,
+      npmInstall: () => assert.fail('downgrade below plugin .min-version must never invoke npmInstall'),
+    });
+    assert.equal(blocked.state, 'refused');
+    assert.equal(blocked.reason, 'downgrade_blocked');
+    assert.equal(blocked.min_version, AHEAD);
+
+    const noDowngrade = writeMinRuntimeVersion(home, PIN);
+    assert.equal(noDowngrade.updated, false);
+    assert.equal(noDowngrade.version, AHEAD);
+    assert.equal(fs.readFileSync(cursorFloor, 'utf8').trim(), AHEAD, 'plugin floor must never be downgraded');
+
+    // 3. Plugin-only runPostPluginUpdate also advances runtime + existing safe plugin .min-version files.
+    const fx = pluginFixture({ scope: 'user' });
+    try {
+      const fxCursorDir = path.join(fx.home, '.marrow', 'cursor-plugin');
+      fs.mkdirSync(path.join(fx.home, '.marrow'), { recursive: true, mode: 0o700 });
+      fs.mkdirSync(fxCursorDir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(path.join(fx.home, '.marrow'), 0o700);
+      fs.chmodSync(fxCursorDir, 0o700);
+      const fxCursorFloor = path.join(fxCursorDir, MIN_VERSION_FILE);
+      fs.writeFileSync(fxCursorFloor, `${OLD}\n`, { mode: 0o600 });
+      runPostPluginUpdate(
+        { cwd: fx.project, home: fx.home, mode: 'mcp', processCommands: [] },
+        { done: true, kind: 'plugin', scope: 'user', before: '0.2.7', home: fx.home, project: fx.project },
+        { out: () => {} },
+      );
+      assert.equal(fs.readFileSync(minVersionPath(fx.home), 'utf8').trim(), PIN);
+      assert.equal(fs.readFileSync(fxCursorFloor, 'utf8').trim(), PIN);
+    } finally {
+      cleanupPluginFixture(fx);
+    }
+
+    // 4. Unsafe plugin dir (loose 0o755) or symlinked .min-version is NEVER trusted or written.
+    if (process.platform !== 'win32') {
+      const unsafeHome = path.join(base, 'unsafe-home');
+      const unsafeDir = path.join(unsafeHome, '.marrow', 'cursor-plugin');
+      fs.mkdirSync(unsafeDir, { recursive: true, mode: 0o755 });
+      fs.chmodSync(path.join(unsafeHome, '.marrow'), 0o700);
+      fs.chmodSync(unsafeDir, 0o755);
+      const unsafeFloor = path.join(unsafeDir, MIN_VERSION_FILE);
+      fs.writeFileSync(unsafeFloor, '9.9.9\n', { mode: 0o600 });
+      assert.equal(readMinRuntimeVersion(unsafeHome), null, 'loose plugin dir must not be trusted');
+      fs.writeFileSync(unsafeFloor, `${OLD}\n`, { mode: 0o600 });
+      writeMinRuntimeVersion(unsafeHome, PIN);
+      assert.equal(fs.readFileSync(unsafeFloor, 'utf8').trim(), OLD, 'loose plugin dir must not be written');
+
+      const linkTarget = path.join(outside, 'linked-floor');
+      fs.writeFileSync(linkTarget, `${OLD}\n`, { mode: 0o600 });
+      fs.chmodSync(unsafeDir, 0o700);
+      fs.rmSync(unsafeFloor);
+      fs.symlinkSync(linkTarget, unsafeFloor);
+      writeMinRuntimeVersion(unsafeHome, AHEAD);
+      assert.equal(fs.readFileSync(linkTarget, 'utf8').trim(), OLD, 'symlinked plugin .min-version must not be followed');
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('P2: fresh activate auto-detects Cursor, Codex, Windsurf, Cline, and Antigravity IDE from HOME/PATH while update stays strictly scoped to configured surfaces', async () => {
+  const base = tempDir('marrow-multi-harness-');
+  const home = path.join(base, 'home');
+  const bin = path.join(base, 'bin');
+  const project = path.join(base, 'project');
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(bin, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(project, { recursive: true, mode: 0o700 });
+    deadRegistryHome(home);
+    fs.writeFileSync(path.join(project, 'package.json'), '{}\n');
+
+    // 1. Detect each harness from HOME dirs individually.
+    const checkHomeSignal = (setupFn, expectedField, extraAssert = () => {}) => {
+      const h = tempDir('marrow-sig-home-');
+      try {
+        setupFn(h);
+        const det = detectEnvironment(project, { HOME: h, PATH: '' });
+        assert.equal(det[expectedField], true, `expected ${expectedField}=true`);
+        extraAssert(det);
+      } finally {
+        fs.rmSync(h, { recursive: true, force: true });
+      }
+    };
+    checkHomeSignal((h) => fs.mkdirSync(path.join(h, '.cursor')), 'cursor');
+    checkHomeSignal((h) => fs.mkdirSync(path.join(h, '.codex')), 'codex');
+    checkHomeSignal((h) => fs.mkdirSync(path.join(h, '.windsurf')), 'windsurf');
+    checkHomeSignal((h) => fs.mkdirSync(path.join(h, '.codeium', 'windsurf'), { recursive: true }), 'windsurf');
+    checkHomeSignal((h) => fs.mkdirSync(path.join(h, '.cline')), 'cline');
+    checkHomeSignal((h) => fs.mkdirSync(path.join(h, '.clinerules')), 'cline');
+    checkHomeSignal((h) => {
+      fs.mkdirSync(path.join(h, '.gemini', 'antigravity'), { recursive: true });
+      fs.writeFileSync(path.join(h, '.gemini', 'antigravity', 'mcp_config.json'), '{"mcpServers":{}}\n', { mode: 0o600 });
+    }, 'antigravityIde', (det) => {
+      assert.equal(det.antigravity, true);
+      assert.equal(det.gemini, false, 'Antigravity IDE must not falsely trigger Gemini CLI');
+    });
+
+    // 2. Detect Cursor, Codex, and Windsurf from PATH executables too.
+    for (const [exe, field] of [['cursor', 'cursor'], ['codex', 'codex'], ['windsurf', 'windsurf']]) {
+      const b = tempDir('marrow-sig-bin-');
+      try {
+        fs.writeFileSync(path.join(b, exe), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        const det = detectEnvironment(project, { HOME: home, PATH: b });
+        assert.equal(det[field], true, `${exe} on PATH must detect ${field}`);
+      } finally {
+        fs.rmSync(b, { recursive: true, force: true });
+      }
+    }
+
+    // 3. Seed ALL 5 harnesses in HOME (plus Claude Code in HOME) and verify fresh activate wires all of them.
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.cursor'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.codeium', 'windsurf'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.cline'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+    const agyIdeMcp = path.join(home, '.gemini', 'antigravity', 'mcp_config.json');
+    fs.writeFileSync(agyIdeMcp, JSON.stringify({ mcpServers: { existingIde: { command: 'echo', args: ['ok'] } } }, null, 2) + '\n', { mode: 0o600 });
+
+    const freshDet = detectEnvironment(project, { HOME: home, PATH: '' });
+    assert.equal(freshDet.cursor, true);
+    assert.equal(freshDet.codex, true);
+    assert.equal(freshDet.windsurf, true);
+    assert.equal(freshDet.cline, true);
+    assert.equal(freshDet.antigravityIde, true);
+    assert.equal(freshDet.gemini, false);
+    // Project marker still outranks home-level harnesses in detectedClient.
+    fs.mkdirSync(path.join(project, '.windsurf'), { recursive: true });
+    assert.equal(detectedClient(detectEnvironment(project, { HOME: home, PATH: '' })), 'windsurf');
+    fs.rmSync(path.join(project, '.windsurf'), { recursive: true, force: true });
+
+    const freshPlan = buildPlan(freshDet, { mode: 'mcp', activate: true, yes: true });
+    const plannedPaths = new Set(freshPlan.writes.map((w) => w.path));
+    assert.equal(plannedPaths.has(path.join(project, '.claude', 'settings.json')), true);
+    assert.equal(plannedPaths.has(path.join(project, '.cursor', 'hooks.json')), true);
+    assert.equal(plannedPaths.has(path.join(project, '.codex', 'hooks.json')), true);
+    assert.equal(plannedPaths.has(path.join(project, '.windsurf', 'hooks.json')), true);
+    assert.equal(plannedPaths.has(path.join(project, '.clinerules', 'hooks', 'PreToolUse')), true);
+    assert.equal(plannedPaths.has(agyIdeMcp), true);
+
+    // 4. Update (`updateOnly: true`) in a project that ONLY has Claude Code configured MUST stay strictly scoped!
+    fs.mkdirSync(path.join(project, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.claude', 'settings.json'), JSON.stringify({
+      hooks: {
+        PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${OLD} marrow-mcp claude-pre-action-hook` }] }],
+      },
+    }, null, 2) + '\n');
+
+    await install({
+      cwd: project,
+      home,
+      mode: 'mcp',
+      yes: true,
+      dryRun: false,
+      doctor: false,
+      update: true,
+      repair: true,
+      updateOnly: true,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      controller: false,
+      apiKey: '',
+      baseUrl: 'https://api.getmarrow.ai',
+      agentId: '',
+      mcpLocalRuntime: false,
+      mcpRegistryMetadata: null,
+      processCommands: [],
+    });
+
+    assert.ok(fs.readFileSync(path.join(project, '.claude', 'settings.json'), 'utf8').includes(PIN), 'configured Claude Code hooks updated');
+    assert.equal(fs.existsSync(path.join(project, '.cursor', 'hooks.json')), false, 'update must not create unconfigured Cursor hooks');
+    assert.equal(fs.existsSync(path.join(project, '.codex', 'hooks.json')), false, 'update must not create unconfigured Codex hooks');
+    assert.equal(fs.existsSync(path.join(project, '.windsurf', 'hooks.json')), false, 'update must not create unconfigured Windsurf hooks');
+    assert.equal(fs.existsSync(path.join(project, '.clinerules', 'hooks', 'PreToolUse')), false, 'update must not create unconfigured Cline hooks');
+    assert.equal(fs.readFileSync(agyIdeMcp, 'utf8').includes('marrow'), false, 'update must not inject Marrow into unconfigured Antigravity IDE config');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

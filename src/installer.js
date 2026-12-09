@@ -52,6 +52,7 @@ const {
   mcpServerLaunch,
   mcpServerLaunchVersion,
   mcpServerUsesNpx,
+  privateDirOk,
   pruneOldCaches,
   pruneOldHostPluginCaches,
   pruneOldNpxCaches,
@@ -861,13 +862,19 @@ function inspectMcpConfigurations(detection, options = {}) {
     detection?.paths?.geminiSettings,
     detection?.paths?.grokHooks,
     detection?.paths?.antigravityMcp,
+    detection?.paths?.antigravityIdeMcp,
     detection?.paths?.antigravityHooks,
     path.join(home, '.claude', 'settings.json'),
     path.join(home, '.claude.json'),
     path.join(home, '.cursor', 'mcp.json'),
+    path.join(home, '.cursor', 'hooks.json'),
+    path.join(home, '.codex', 'hooks.json'),
+    path.join(home, '.windsurf', 'hooks.json'),
     path.join(home, '.mcp.json'),
+    path.join(home, '.gemini', 'settings.json'),
     path.join(home, '.gemini', 'config', 'mcp_config.json'),
     path.join(home, '.gemini', 'config', 'hooks.json'),
+    path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
   ];
   const versions = [];
   let filesChecked = 0;
@@ -1209,14 +1216,17 @@ function detectedClient(detection) {
   if (sourceClient() !== 'custom') return sourceClient();
   if (detection.openclaw) return 'openclaw';
   if (detection.claudeCodeProject ?? detection.claudeCode) return 'claude-code';
-  if (detection.cursor) return 'cursor';
-  if (detection.cline) return 'cline';
-  if (detection.windsurf) return 'windsurf';
+  if (detection.cursorProject ?? detection.cursor) return 'cursor';
+  if (detection.clineProject ?? detection.cline) return 'cline';
+  if (detection.windsurfProject ?? detection.windsurf) return 'windsurf';
   if (detection.gemini) return 'gemini';
   if (detection.codexProject) return 'codex';
   // Home-level harnesses rank below project markers; a shared AGENTS.md is a weaker signal.
   if (detection.claudeCode) return 'claude-code';
-  if (detection.antigravity) return 'antigravity';
+  if (detection.cursor) return 'cursor';
+  if (detection.cline) return 'cline';
+  if (detection.windsurf) return 'windsurf';
+  if (detection.antigravity || detection.antigravityIde) return 'antigravity';
   if (detection.hermes) return 'hermes';
   if (detection.codex) return 'codex';
   return 'custom';
@@ -1243,6 +1253,28 @@ const HOME_HARNESS_DETECTORS = Object.freeze([
   Object.freeze({
     client: 'hermes',
     detect: ({ home, env }) => exists(hermesPaths(home, env).config) || executableOnPath('hermes', env),
+  }),
+  Object.freeze({
+    client: 'cursor',
+    detect: ({ home, env }) => exists(path.join(home, '.cursor')) || executableOnPath('cursor', env),
+  }),
+  Object.freeze({
+    client: 'codex',
+    detect: ({ home, env }) => exists(path.join(home, '.codex')) || executableOnPath('codex', env),
+  }),
+  Object.freeze({
+    client: 'windsurf',
+    detect: ({ home, env }) => exists(path.join(home, '.windsurf'))
+      || exists(path.join(home, '.codeium', 'windsurf'))
+      || executableOnPath('windsurf', env),
+  }),
+  Object.freeze({
+    client: 'cline',
+    detect: ({ home }) => exists(path.join(home, '.cline')) || exists(path.join(home, '.clinerules')),
+  }),
+  Object.freeze({
+    client: 'antigravity-ide',
+    detect: ({ home }) => exists(path.join(home, '.gemini', 'antigravity', 'mcp_config.json')),
   }),
 ]);
 
@@ -1468,6 +1500,7 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
     antigravityMcp: antigravityProjectMcp
       ? path.join(root, '.gemini', 'config', 'mcp_config.json')
       : path.join(home, '.gemini', 'config', 'mcp_config.json'),
+    antigravityIdeMcp: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
     antigravityHooks: rootIsHome
       ? path.join(home, '.gemini', 'config', 'hooks.json')
       : path.join(root, '.agents', 'hooks.json'),
@@ -1489,7 +1522,12 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
   };
   const homeHarnesses = detectHomeHarnesses(home, env);
   const codexProject = codexDirectoryIsOwnerConfigured(path.join(root, '.codex'));
-  const antigravity = detectAntigravityCli(root, home, env);
+  const cursorProject = exists(path.join(root, '.cursor'));
+  const clineProject = exists(path.join(root, '.clinerules'));
+  const windsurfProject = exists(path.join(root, '.windsurf'));
+  const antigravityCli = detectAntigravityCli(root, home, env);
+  const antigravityIde = homeHarnesses['antigravity-ide'] === true;
+  const antigravity = antigravityCli || antigravityIde;
   // Claude Code is detected from the project (CLAUDE.md, .claude/settings.json) or, for a repo
   // that has neither yet, from the user's installation: ~/.claude/, ~/.claude.json or `claude`
   // on PATH. Either way the project gets .claude/settings.json.
@@ -1509,21 +1547,26 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
     claudeCode: Boolean(claudeCodeSource),
     claudeCodeProject,
     claudeCodeSource,
-    cursor: exists(path.join(root, '.cursor')),
-    cline: exists(path.join(root, '.clinerules')),
-    windsurf: exists(path.join(root, '.windsurf')),
+    cursorProject,
+    cursor: cursorProject || homeHarnesses.cursor === true,
+    clineProject,
+    cline: clineProject || homeHarnesses.cline === true,
+    windsurfProject,
+    windsurf: windsurfProject || homeHarnesses.windsurf === true,
     gemini: detectGeminiCli(root, env),
     antigravity,
+    antigravityCli,
+    antigravityIde,
     grok: exists(path.join(home, '.grok')) || exists(path.join(root, '.grok')),
     // True on native Windows: Grok may be present, but its native hooks are neither written nor counted (F-2G).
     grokHooksSkipped: process.platform === 'win32' || options?.platform === 'win32',
     // True on native Windows: no host's Windows hook shell is proven fail-closed, so no native hooks are written (F-2c).
     windowsHooksSkipped: process.platform === 'win32' || options?.platform === 'win32',
     codexProject,
-    codex: codexProject || codexHooksCarryMarrow(paths.codexHooks) || (!antigravity && agentsMdHasOwnerContent(paths.agentsMd)),
+    codex: codexProject || codexHooksCarryMarrow(paths.codexHooks) || homeHarnesses.codex === true || (!antigravity && agentsMdHasOwnerContent(paths.agentsMd)),
     hermes: homeHarnesses.hermes === true,
     hermesConfig: exists(paths.hermesConfig),
-    mcpConfig: exists(paths.mcpJson) || exists(paths.cursorMcp) || exists(paths.claudeSettings) || (antigravity && exists(paths.antigravityMcp)),
+    mcpConfig: exists(paths.mcpJson) || exists(paths.cursorMcp) || exists(paths.claudeSettings) || (antigravityCli && exists(paths.antigravityMcp)) || (antigravityIde && exists(paths.antigravityIdeMcp)),
     openclaw: exists(paths.openclawJson) || Boolean(env.OPENCLAW_HOME || env.OPENCLAW_AGENT_ID),
   };
 }
@@ -1541,6 +1584,7 @@ const MARROW_MANAGED_ROOT_FILES = Object.freeze([
   path.join('.gemini', 'settings.json'),
   path.join('.gemini', 'config', 'hooks.json'),
   path.join('.gemini', 'config', 'mcp_config.json'),
+  path.join('.gemini', 'antigravity', 'mcp_config.json'),
   path.join('.agents', 'hooks.json'),
   path.join('.clinerules', 'hooks', 'PreToolUse'),
   path.join('.clinerules', 'hooks', 'PostToolUse'),
@@ -1579,11 +1623,25 @@ function assertUpdateTargetsManagedRoot(detection) {
   ].join('\n'));
 }
 
+function existingUserWideInstall(root) {
+  if (marrowManagedRootFiles(root).length > 0) return true;
+  try {
+    const grokHooks = path.join(path.resolve(root), '.grok', 'hooks', 'marrow.json');
+    const stat = fs.lstatSync(grokHooks);
+    return stat.isFile() && !stat.isSymbolicLink() && stat.size <= 2 * 1024 * 1024
+      && MARROW_MANAGED_TEXT_RE.test(fs.readFileSync(grokHooks, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
 // A home-folder root is a user-wide install (hooks for every project): it needs --global, --cwd <home> or a typed yes.
+// Updating an existing user-wide installation from `~` proceeds directly without re-prompting.
 async function confirmUserWide(options, { input = process.stdin, output = process.stdout, timeoutMs = 60_000 } = {}) {
   const env = { HOME: options.home };
   const root = projectRoot(options.cwd, env);
   if (options.global || options.cwdFlag || !homeFolders(env).includes(realFolder(root))) return true;
+  if (options.update === true && options.updateOnly !== false && existingUserWideInstall(root)) return true;
   const scope = printable(`Root: ${root} (user-wide: it writes ${path.join(root, '.claude', 'settings.json')} and ${path.join(root, '.mcp.json')}, which apply to every project)`);
   if (input.isTTY !== true || output.isTTY !== true) {
     output.write(`${scope}\nNot installed: a user-wide install has to be asked for, and this is not a terminal.\nTo install for your whole user account on purpose, run: npx -y @getmarrow/install@latest ${options.update ? 'update' : 'activate'} --global\nTo install into one project, run the command from that project's folder.\n`);
@@ -2861,7 +2919,8 @@ function activationProfile(detection, plan, changes, client) {
       if (!observedHooks.includes(hook)) observedHooks.push(hook);
     }
   }
-  const mcpConfigs = [detection.paths.mcpJson, detection.paths.cursorMcp, detection.paths.antigravityMcp]
+  const mcpConfigs = [detection.paths.mcpJson, detection.paths.cursorMcp, detection.paths.antigravityMcp, detection.paths.antigravityIdeMcp]
+    .filter(Boolean)
     .map((filePath) => safeJsonObject(filePath));
   if (capabilityLevel === 'mcp' && mcpConfigs.some((config) => (
     mcpServerLaunchVersion(config?.mcpServers?.marrow) === mcpTargetVersion
@@ -3272,7 +3331,11 @@ function upsertMcpServerConfig(filePath, options = {}) {
     ]);
     const homeBase = options.home ? path.resolve(options.home) : (options.preRecordScope?.home ? path.resolve(options.preRecordScope.home) : '');
     const resolvedDir = path.dirname(path.resolve(filePath));
-    const isHomeConfig = Boolean(homeBase) && (resolvedDir === homeBase || resolvedDir === path.join(homeBase, '.gemini', 'config'));
+    const isHomeConfig = Boolean(homeBase) && (
+      resolvedDir === homeBase
+      || resolvedDir === path.join(homeBase, '.gemini', 'config')
+      || resolvedDir === path.join(homeBase, '.gemini', 'antigravity')
+    );
     for (const [key, value] of Object.entries(existingEnv)) {
       if (typeof value !== 'string') continue;
       const upper = key.toUpperCase();
@@ -3663,8 +3726,15 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
         geminiSettings, 'AfterAgent', 'marrow-after-agent', GEMINI_SESSION_END_HOOK_COMMAND,
         undefined, GEMINI_CLOSEOUT_TIMEOUT_MS,
       ));
+    const antigravityCliDetected = detection.antigravityCli ?? detection.antigravity;
     const antigravitySettings = entry.client === 'antigravity' ? safeJsonObject(detection.paths.antigravityHooks) : null;
-    const antigravityConfigured = !detection.windowsHooksSkipped && Boolean(antigravitySettings
+    const antigravityIdeConfigured = Boolean(
+      entry.client === 'antigravity'
+      && detection.antigravityIde
+      && !antigravityCliDetected
+      && safeJsonObject(detection.paths.antigravityIdeMcp)?.mcpServers?.marrow,
+    );
+    const antigravityConfigured = antigravityIdeConfigured || (!detection.windowsHooksSkipped && Boolean(antigravitySettings
       && !antigravityHooksExplicitlyDisabled(antigravitySettings)
       && exactAntigravityGroupedHookConfigured(
         antigravitySettings.marrow, 'PreToolUse', ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS,
@@ -3674,7 +3744,7 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
       )
       && exactAntigravityFlatHookConfigured(
         antigravitySettings.marrow, 'Stop', ANTIGRAVITY_SESSION_END_HOOK_COMMAND, CODEX_SESSION_TIMEOUT_SECONDS,
-      ));
+      )));
     const grokSettings = entry.client === 'grok' ? safeJsonObject(detection.paths.grokHooks) : null;
     const grokConfigured = !grokSkipped && Boolean(grokSettings
       && exactGrokHookConfigured(
@@ -3706,7 +3776,7 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
             : entry.client === 'cline' ? detection.cline
             : entry.client === 'windsurf' ? detection.windsurf
             : entry.client === 'gemini' ? detection.gemini
-            : entry.client === 'antigravity' ? detection.antigravity && !detection.windowsHooksSkipped
+            : entry.client === 'antigravity' ? antigravityCliDetected && !detection.windowsHooksSkipped
             : entry.client === 'grok' ? detection.grok
             : false,
         ),
@@ -3915,7 +3985,7 @@ function buildPlan(detection, options) {
         transform: (filePath) => localize(retarget(upsertGeminiHooks(filePath, { hostApprovals })), filePath),
       });
     }
-    if (detection.antigravity) {
+    if (detection.antigravityCli ?? detection.antigravity) {
       if (!detection.windowsHooksSkipped && (!detection.rootIsHome || options.skipHomeConfigs !== true)) {
         writes.push({
           type: 'json-transform',
@@ -3935,6 +4005,12 @@ function buildPlan(detection, options) {
           }));
         }
       }
+    }
+    if (detection.antigravityIde && options.maintenance !== true && options.skipHomeConfigs !== true && detection.paths.antigravityIdeMcp) {
+      writes.push(mcpConfigWrite(detection.paths.antigravityIdeMcp, 'Antigravity IDE MCP server config', {
+        root: detection.home,
+        mode: 0o600,
+      }));
     }
     if (detection.grok && options.skipHomeConfigs !== true && !grokHooksSkipped(detection)) {
       writes.push({
@@ -4050,6 +4126,7 @@ function updateHostGroups(paths) {
     { host: 'Windsurf', hooks: true, files: [paths.windsurfHooks] },
     { host: 'Gemini CLI', hooks: true, files: [paths.geminiSettings] },
     { host: 'Antigravity CLI', hooks: true, files: [paths.antigravityHooks, paths.antigravityMcp] },
+    ...(paths.antigravityIdeMcp ? [{ host: 'Antigravity IDE', hooks: false, files: [paths.antigravityIdeMcp] }] : []),
     { host: 'Grok', hooks: true, files: [paths.grokHooks] },
     { host: 'Cursor', hooks: true, files: [paths.cursorHooks, paths.cursorMcp, paths.cursorRules] },
     { host: 'Hermes', hooks: false, files: [paths.hermesConfig] },
@@ -5875,15 +5952,25 @@ function hermesWiringReport(detection, changes, options, planMode, selfTest = nu
 }
 
 // Refreshes ALL existing Marrow-managed home-level configs (~/.claude/settings.json, ~/.claude.json,
-// ~/.cursor/mcp.json, ~/.mcp.json, ~/.gemini/config/mcp_config.json, ~/.gemini/config/hooks.json,
-// ~/.grok/hooks/marrow.json, ~/.hermes/config.yaml, ~/CLAUDE.md, ~/AGENTS.md) ONLY when each file
-// already exists as a safe regular file containing Marrow blocks/entries.
+// ~/.cursor/mcp.json, ~/.cursor/hooks.json, ~/.codex/hooks.json, ~/.windsurf/hooks.json,
+// ~/.gemini/settings.json, ~/.mcp.json, ~/.gemini/config/mcp_config.json, ~/.gemini/config/hooks.json,
+// ~/.gemini/antigravity/mcp_config.json, ~/.grok/hooks/marrow.json, ~/.hermes/config.yaml,
+// ~/CLAUDE.md, ~/AGENTS.md) ONLY when each file already exists as a safe regular file containing
+// Marrow blocks/entries.
 function refreshHomeManagedConfigs(home, options = {}) {
-  if (!home) return [];
+  if (!home || options.skipHomeConfigs === true) return [];
   const resolvedHome = path.resolve(home);
+  let realHome;
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const checkPlatform = options.hookPlatform || process.platform;
   try {
     const stat = fs.lstatSync(resolvedHome);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return [];
+    if (checkPlatform !== 'win32' && process.platform !== 'win32') {
+      if (uid !== null && stat.uid !== uid) return [];
+      if ((stat.mode & 0o002) !== 0) return [];
+    }
+    realHome = fs.realpathSync(resolvedHome);
   } catch {
     return [];
   }
@@ -5907,10 +5994,45 @@ function refreshHomeManagedConfigs(home, options = {}) {
       return false;
     }
   };
-  const safeFileText = (filePath, maxBytes = 2 * 1024 * 1024) => {
+  const safeHomePathOk = (filePath, { requirePrivateDir = false } = {}) => {
+    const resolved = path.resolve(filePath);
+    if (resolved === resolvedHome || !resolved.startsWith(`${resolvedHome}${path.sep}`)) return false;
+    const relParent = path.relative(resolvedHome, path.dirname(resolved));
+    let current = resolvedHome;
+    for (const segment of relParent.split(path.sep).filter(Boolean)) {
+      current = path.join(current, segment);
+      if (requirePrivateDir) {
+        if (!privateDirOk(current, checkPlatform)) return false;
+      } else {
+        try {
+          const stat = fs.lstatSync(current);
+          if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+          if (checkPlatform !== 'win32' && process.platform !== 'win32') {
+            if (uid !== null && stat.uid !== uid) return false;
+            if ((stat.mode & 0o002) !== 0) return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+      try {
+        const realCurrent = fs.realpathSync(current);
+        if (!realCurrent.startsWith(`${realHome}${path.sep}`)) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
+  const safeFileText = (filePath, maxBytes = 2 * 1024 * 1024, { requirePrivateDir = false } = {}) => {
+    if (!safeHomePathOk(filePath, { requirePrivateDir })) return null;
     try {
       const stat = fs.lstatSync(filePath);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) return null;
+      if (checkPlatform !== 'win32' && process.platform !== 'win32') {
+        if (uid !== null && stat.uid !== uid) return null;
+        if ((stat.mode & 0o002) !== 0) return null;
+      }
       return fs.readFileSync(filePath, 'utf8');
     } catch {
       return null;
@@ -5999,10 +6121,51 @@ function refreshHomeManagedConfigs(home, options = {}) {
     }
   }
 
-  // 3. ~/.cursor/mcp.json, ~/.mcp.json, ~/.gemini/config/mcp_config.json
+  // 3. ~/.cursor/mcp.json, ~/.mcp.json, ~/.gemini/config/mcp_config.json, ~/.gemini/antigravity/mcp_config.json
   addMcpConfig(path.join(resolvedHome, '.cursor', 'mcp.json'), 'Home Cursor MCP server config');
   addMcpConfig(path.join(resolvedHome, '.mcp.json'), 'Home MCP server config');
   addMcpConfig(path.join(resolvedHome, '.gemini', 'config', 'mcp_config.json'), 'Home Antigravity MCP server config', { mode: 0o600 });
+  addMcpConfig(path.join(resolvedHome, '.gemini', 'antigravity', 'mcp_config.json'), 'Home Antigravity IDE MCP server config', { mode: 0o600 });
+
+  // 3b. ~/.cursor/hooks.json, ~/.codex/hooks.json, ~/.windsurf/hooks.json, ~/.gemini/settings.json
+  const homeHookConfigs = [
+    {
+      filePath: path.join(resolvedHome, '.cursor', 'hooks.json'),
+      host: 'cursor',
+      label: 'Home Cursor native hooks',
+      transform: (filePath) => localize(retarget(upsertCursorHooks(filePath, { hostApprovals })), filePath),
+    },
+    {
+      filePath: path.join(resolvedHome, '.codex', 'hooks.json'),
+      host: 'codex',
+      label: 'Home Codex native hooks',
+      transform: (filePath) => localize(retarget(upsertCodexHooks(filePath)), filePath),
+    },
+    {
+      filePath: path.join(resolvedHome, '.windsurf', 'hooks.json'),
+      host: 'windsurf',
+      label: 'Home Windsurf native hooks',
+      transform: (filePath) => localize(retarget(upsertWindsurfHooks(filePath)), filePath),
+    },
+    {
+      filePath: path.join(resolvedHome, '.gemini', 'settings.json'),
+      host: 'gemini',
+      label: 'Home Gemini CLI native hooks',
+      transform: (filePath) => localize(retarget(upsertGeminiHooks(filePath, { hostApprovals })), filePath),
+    },
+  ];
+  for (const entry of homeHookConfigs) {
+    if (wasHandled(entry.filePath) || windowsHookWriteSkipped(homeDetection, entry.host)) continue;
+    const raw = safeFileText(entry.filePath);
+    if (!raw || !MARROW_MANAGED_TEXT_RE.test(raw)) continue;
+    writes.push({
+      type: 'json-transform',
+      path: entry.filePath,
+      root: resolvedHome,
+      label: entry.label,
+      transform: entry.transform,
+    });
+  }
 
   // 4. ~/.gemini/config/hooks.json
   const homeGeminiHooks = path.join(resolvedHome, '.gemini', 'config', 'hooks.json');
@@ -6185,7 +6348,7 @@ function legacyNpxHookFiles(detection) {
     paths.antigravityHooks, paths.grokHooks, paths.clinePreToolUseHook, paths.clinePostToolUseHook, paths.clineTaskCancelHook]
     .filter((filePath, index, all) => filePath && all.indexOf(filePath) === index && hookTextUsesNpx(safeRead(filePath)))
     // The Marrow MCP server entry too (F-I1): npx there would start a copy planted in the project.
-    .concat([paths.mcpJson, paths.cursorMcp, paths.antigravityMcp].filter((filePath, index, all) => filePath && all.indexOf(filePath) === index
+    .concat([paths.mcpJson, paths.cursorMcp, paths.antigravityMcp, paths.antigravityIdeMcp].filter((filePath, index, all) => filePath && all.indexOf(filePath) === index
       && mcpServerUsesNpx(safeJsonObject(filePath))));
 }
 
@@ -6285,6 +6448,13 @@ async function install(options) {
       mcpTarget,
     })
     : { refreshed_roots: [], pruned_roots: [], changes: [] };
+  if (isWritePass && (options.update || options.repair) && mcpRuntime?.state === 'verified' && compatibleMcpTargetVersion(mcpTarget.version)) {
+    try {
+      writeMinRuntimeVersion(detection.home, mcpTarget.version, options.hookPlatform ? { platform: options.hookPlatform } : {});
+    } catch {
+      // best-effort floor sync when local runtime was already verified
+    }
+  }
   if (isWritePass && options.skipManagedRoots !== true) {
     recordManagedRoot(detection.home, detection.root);
   }
@@ -6566,6 +6736,7 @@ async function install(options) {
       windsurf: detection.windsurf,
       gemini: detection.gemini,
       antigravity: detection.antigravity,
+      antigravityIde: detection.antigravityIde,
       grok: detection.grok,
       codex: detection.codex,
       hermes: detection.hermes,
@@ -6854,6 +7025,13 @@ function runPostPluginUpdate(options, updatePath, { out = (line) => process.stdo
       removeOtherRuntimes(home, mcpTarget.version, options.hookPlatform ? { platform: options.hookPlatform } : {});
     }
   } else {
+    if (compatibleMcpTargetVersion(mcpTarget.version)) {
+      try {
+        writeMinRuntimeVersion(home, mcpTarget.version, options.hookPlatform ? { platform: options.hookPlatform } : {});
+      } catch {
+        // best-effort floor advance after verified plugin update
+      }
+    }
     pruneOldHostPluginCaches(home);
     pruneOldNpxCaches(home, { mcpVersion: mcpTarget.version, installVersion: INSTALLER_ADAPTER_VERSION });
   }

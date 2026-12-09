@@ -177,8 +177,8 @@ function classifyInstall({ home, project }) {
   const copies = files.map((file) => ({ file, hooks: file.value ? hooksOf(file) : [] }));
   const strange = copies.some(({ hooks }) => hooks.some(({ hook, version: pinned }) => pinned === null && /marrow-mcp|@getmarrow\/mcp/.test(String(own(hook, 'command')))));
   if (strange) return unknown('a settings hook names the Marrow MCP in a form this installer never writes');
+  if (files.some((file) => file.value && duplicateKeys(file.text))) return unknown('a Claude Code settings file has duplicate JSON keys');
   const marrow = copies.filter(({ hooks }) => hooks.some((hook) => hook.version));
-  if (marrow.some(({ file }) => `${JSON.stringify(file.value, null, 2)}\n` !== file.text)) return unknown('a settings file with a Marrow hook copy is not in the form the installer writes');
   return { kind: 'plugin', scope, version, installPath: own(entries[0], 'installPath'), copies: marrow, scopeFile: scopeFile.file, userFile: files[0].file };
 }
 

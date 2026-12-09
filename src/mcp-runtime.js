@@ -86,45 +86,106 @@ function downgradeRefusalMessage(version, minVersion) {
   return `Refused to install @getmarrow/mcp@${version}: version ${minVersion} is already installed on this machine (forward-only floor; no rollback). Run \`npx -y @getmarrow/install@latest update\` in this repo to upgrade its configuration.`;
 }
 
-// Forward-only version floor marker (~/.marrow/runtime/mcp/.min-version, mode 0600).
-// Returns the highest verified semver recorded, or null if absent/unsafe/invalid.
-function readMinRuntimeVersion(home, { platform = process.platform } = {}) {
-  if (!home) return null;
-  const dirs = [path.join(home, '.marrow'), path.dirname(runtimeRoot(home)), runtimeRoot(home)];
-  if (!dirs.every((dir) => privateDirOk(dir, platform))) return null;
-  const file = minVersionPath(home);
+function safePluginDataDirOk(home, targetDir, { platform = process.platform, requireAllPrivate = false } = {}) {
+  if (!home || !targetDir) return false;
+  const resolvedHome = path.resolve(home);
+  const resolvedTarget = path.resolve(targetDir);
+  if (resolvedTarget === resolvedHome || !resolvedTarget.startsWith(`${resolvedHome}${path.sep}`)) return false;
+  let realHome;
   try {
-    const stat = fs.lstatSync(file);
-    const me = currentUid();
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 64) return null;
-    if (me !== null && stat.uid !== me) return null;
-    if (platform !== 'win32' && (stat.mode & 0o077) !== 0) return null;
-    const raw = fs.readFileSync(file, 'utf8').trim();
-    return VERSION_RE.test(raw) ? raw : null;
+    const homeStat = fs.lstatSync(resolvedHome);
+    if (!homeStat.isDirectory() || homeStat.isSymbolicLink()) return false;
+    realHome = fs.realpathSync(resolvedHome);
   } catch {
-    return null;
+    return false;
+  }
+  const me = currentUid();
+  const segments = path.relative(resolvedHome, resolvedTarget).split(path.sep).filter(Boolean);
+  let current = resolvedHome;
+  for (let index = 0; index < segments.length; index += 1) {
+    current = path.join(current, segments[index]);
+    const isLeaf = index === segments.length - 1;
+    if (isLeaf || requireAllPrivate) {
+      if (!privateDirOk(current, platform)) return false;
+    } else {
+      try {
+        const stat = fs.lstatSync(current);
+        if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+        if (me !== null && stat.uid !== me) return false;
+        if (platform !== 'win32' && (stat.mode & 0o002) !== 0) return false;
+      } catch {
+        return false;
+      }
+    }
+    try {
+      const realCurrent = fs.realpathSync(current);
+      if (!realCurrent.startsWith(`${realHome}${path.sep}`)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Existing plugin `.min-version` marker locations whose parent directory passes `privateDirOk`
+// and safe ancestor containment under `home`.
+function pluginMinVersionTargets(home, { platform = process.platform, env = process.env } = {}) {
+  if (!home) return [];
+  const resolvedHome = path.resolve(home);
+  const candidates = [
+    { dir: path.join(resolvedHome, '.marrow', 'cursor-plugin'), requireAllPrivate: true },
+    { dir: path.join(resolvedHome, '.claude', 'plugins', 'data', 'marrow-getmarrow'), requireAllPrivate: false },
+  ];
+  const envPluginData = env && typeof env.CLAUDE_PLUGIN_DATA === 'string' ? env.CLAUDE_PLUGIN_DATA.trim() : '';
+  if (envPluginData && path.isAbsolute(envPluginData)) {
+    const resolvedEnv = path.resolve(envPluginData);
+    if (resolvedEnv.startsWith(`${resolvedHome}${path.sep}`) && !candidates.some((item) => item.dir === resolvedEnv)) {
+      candidates.push({ dir: resolvedEnv, requireAllPrivate: false });
+    }
+  }
+  const seen = new Set();
+  const safe = [];
+  for (const candidate of candidates) {
+    if (!safePluginDataDirOk(resolvedHome, candidate.dir, { platform, requireAllPrivate: candidate.requireAllPrivate })) continue;
+    let realDir;
+    try {
+      realDir = fs.realpathSync(candidate.dir);
+    } catch {
+      continue;
+    }
+    if (seen.has(realDir)) continue;
+    seen.add(realDir);
+    safe.push({ dir: candidate.dir, file: path.join(candidate.dir, MIN_VERSION_FILE) });
+  }
+  return safe;
+}
+
+function readPrivateMinVersionFile(file, { platform = process.platform } = {}) {
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch (error) {
+    return error?.code === 'ENOENT' ? { exists: false, unsafe: false, version: null, empty: false } : { exists: false, unsafe: true, version: null, empty: false };
+  }
+  const me = currentUid();
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 64) {
+    return { exists: true, unsafe: true, version: null, empty: false };
+  }
+  if (me !== null && stat.uid !== me) {
+    return { exists: true, unsafe: true, version: null, empty: false };
+  }
+  if (platform !== 'win32' && (stat.mode & 0o077) !== 0) {
+    return { exists: true, unsafe: true, version: null, empty: false };
+  }
+  try {
+    const raw = fs.readFileSync(file, 'utf8').trim();
+    return { exists: true, unsafe: false, version: VERSION_RE.test(raw) ? raw : null, empty: raw === '' };
+  } catch {
+    return { exists: true, unsafe: true, version: null, empty: false };
   }
 }
 
-// Advances ~/.marrow/runtime/mcp/.min-version (mode 0600) strictly forward. Never lowers the floor.
-function writeMinRuntimeVersion(home, version, { platform = process.platform } = {}) {
-  if (!home || !VERSION_RE.test(String(version || ''))) return { version: null, updated: false, path: null };
-  for (const dir of [path.join(home, '.marrow'), path.dirname(runtimeRoot(home)), runtimeRoot(home)]) {
-    privateDirectory(dir);
-  }
-  const target = minVersionPath(home);
-  const current = readMinRuntimeVersion(home, { platform });
-  if (current && compareVersions(version, current) <= 0) {
-    return { version: current, updated: false, path: target };
-  }
-  try {
-    const stat = fs.lstatSync(target);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      fs.rmSync(target, { recursive: true, force: true });
-    }
-  } catch {
-    // absent
-  }
+function atomicWriteMinVersionFile(target, version, { platform = process.platform } = {}) {
   const temp = `${target}.${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
   fs.writeFileSync(temp, `${version}\n`, { mode: 0o600, flag: 'wx' });
   try {
@@ -134,7 +195,76 @@ function writeMinRuntimeVersion(home, version, { platform = process.platform } =
     fs.rmSync(temp, { force: true });
     throw error;
   }
-  return { version, updated: true, path: target };
+}
+
+function readRuntimeMinVersionOnly(home, { platform = process.platform } = {}) {
+  if (!home) return null;
+  const dirs = [path.join(home, '.marrow'), path.dirname(runtimeRoot(home)), runtimeRoot(home)];
+  if (!dirs.every((dir) => privateDirOk(dir, platform))) return null;
+  return readPrivateMinVersionFile(minVersionPath(home), { platform }).version;
+}
+
+// Forward-only version floor marker (~/.marrow/runtime/mcp/.min-version, mode 0600, unified with
+// any existing safe plugin `.min-version` markers under ~/.marrow/cursor-plugin or Claude plugin data).
+// Returns the highest verified semver recorded, or null if absent/unsafe/invalid.
+function readMinRuntimeVersion(home, { platform = process.platform, env = process.env } = {}) {
+  if (!home) return null;
+  const versions = [];
+  const runtimeFloor = readRuntimeMinVersionOnly(home, { platform });
+  if (runtimeFloor) versions.push(runtimeFloor);
+  for (const target of pluginMinVersionTargets(home, { platform, env })) {
+    const found = readPrivateMinVersionFile(target.file, { platform });
+    if (!found.unsafe && found.version) versions.push(found.version);
+  }
+  if (versions.length === 0) return null;
+  return versions.reduce((highest, candidate) => (compareVersions(candidate, highest) > 0 ? candidate : highest));
+}
+
+// Advances ~/.marrow/runtime/mcp/.min-version (mode 0600) strictly forward and syncs any existing
+// safe plugin `.min-version` markers forward as well. Never lowers any floor.
+function writeMinRuntimeVersion(home, version, { platform = process.platform, env = process.env } = {}) {
+  if (!home || !VERSION_RE.test(String(version || ''))) return { version: null, updated: false, path: null, synced_plugin_floors: [] };
+  const target = minVersionPath(home);
+  const unifiedCurrent = readMinRuntimeVersion(home, { platform, env });
+  if (unifiedCurrent && compareVersions(version, unifiedCurrent) < 0) {
+    return { version: unifiedCurrent, updated: false, path: target, synced_plugin_floors: [] };
+  }
+  for (const dir of [path.join(home, '.marrow'), path.dirname(runtimeRoot(home)), runtimeRoot(home)]) {
+    privateDirectory(dir);
+  }
+  const runtimeCurrent = readRuntimeMinVersionOnly(home, { platform });
+  let updated = false;
+  if (!runtimeCurrent || compareVersions(version, runtimeCurrent) > 0) {
+    try {
+      const stat = fs.lstatSync(target);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        fs.rmSync(target, { recursive: true, force: true });
+      }
+    } catch {
+      // absent
+    }
+    atomicWriteMinVersionFile(target, version, { platform });
+    updated = true;
+  }
+  const syncedPluginFloors = [];
+  for (const pluginTarget of pluginMinVersionTargets(home, { platform, env })) {
+    const existing = readPrivateMinVersionFile(pluginTarget.file, { platform });
+    if (!existing.exists || existing.unsafe) continue;
+    if (existing.version && compareVersions(version, existing.version) <= 0) continue;
+    if (!existing.version && !existing.empty) continue;
+    try {
+      atomicWriteMinVersionFile(pluginTarget.file, version, { platform });
+      syncedPluginFloors.push(pluginTarget.file);
+    } catch {
+      // best-effort sync on existing plugin floor
+    }
+  }
+  return {
+    version: unifiedCurrent && compareVersions(unifiedCurrent, version) > 0 ? unifiedCurrent : version,
+    updated,
+    path: target,
+    synced_plugin_floors: syncedPluginFloors,
+  };
 }
 
 // Removes all other runtime version folders and stale .stage-*/.heal-* artifacts from
@@ -524,8 +654,8 @@ function failureStatus(sub) {
 // The runtime for one version, when its record matches the expected integrity and its files
 // still hash to the record. Returns null otherwise (also when no integrity is given, or when
 // the requested version is below the machine's forward-only .min-version floor).
-function verifyMcpRuntime(home, version, integrity, { platform = process.platform } = {}) {
-  const minVersion = readMinRuntimeVersion(home, { platform });
+function verifyMcpRuntime(home, version, integrity, { platform = process.platform, env = process.env } = {}) {
+  const minVersion = readMinRuntimeVersion(home, { platform, env });
   if (minVersion && VERSION_RE.test(String(version || '')) && compareVersions(version, minVersion) < 0) {
     return null;
   }
@@ -539,7 +669,7 @@ function verifyMcpRuntime(home, version, integrity, { platform = process.platfor
 // integrity must match too. Never throws: a failure leaves hooks to heal it or hold.
 function ensureMcpRuntime(options = {}) {
   const { home, version, platform = process.platform, prune = true, pruneCaches = true, installVersion = null, env = process.env } = options || {};
-  const minVersion = readMinRuntimeVersion(home, { platform });
+  const minVersion = readMinRuntimeVersion(home, { platform, env });
   if (minVersion && VERSION_RE.test(String(version || '')) && compareVersions(version, minVersion) < 0) {
     return {
       state: 'refused',
@@ -553,7 +683,7 @@ function ensureMcpRuntime(options = {}) {
   if (result && (result.state === 'installed' || result.state === 'present')) {
     let floorVersion = minVersion || version;
     try {
-      const floor = writeMinRuntimeVersion(home, version, { platform });
+      const floor = writeMinRuntimeVersion(home, version, { platform, env });
       if (floor.version) floorVersion = floor.version;
     } catch {
       // best-effort floor write if permissions changed concurrently
@@ -1176,6 +1306,8 @@ module.exports = {
   minVersionPath,
   npmEnvironment,
   npmInvocation,
+  pluginMinVersionTargets,
+  privateDirOk,
   pruneOldCaches,
   pruneOldCursorPluginCaches,
   pruneOldHostPluginCaches,
