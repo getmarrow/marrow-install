@@ -3315,6 +3315,14 @@ function normalizeManagedRoot(candidate) {
     if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
     const real = fs.realpathSync(resolved);
     if (!path.isAbsolute(real) || /[\n\r\0]/.test(real)) return null;
+    if (path.dirname(real) === real) return null;
+    const realStat = fs.lstatSync(real);
+    if (!realStat.isDirectory() || realStat.isSymbolicLink()) return null;
+    if (process.platform !== 'win32') {
+      const me = typeof process.getuid === 'function' ? process.getuid() : null;
+      if (me !== null && realStat.uid !== me) return null;
+      if ((realStat.mode & 0o002) !== 0) return null;
+    }
     return real;
   } catch {
     return null;
@@ -3908,7 +3916,7 @@ function buildPlan(detection, options) {
       });
     }
     if (detection.antigravity) {
-      if (!detection.windowsHooksSkipped) {
+      if (!detection.windowsHooksSkipped && (!detection.rootIsHome || options.skipHomeConfigs !== true)) {
         writes.push({
           type: 'json-transform',
           path: detection.paths.antigravityHooks,
@@ -3919,16 +3927,16 @@ function buildPlan(detection, options) {
         });
       }
       if (options.maintenance !== true) {
-        const antigravityMcpRoot = detection.paths.antigravityMcp.startsWith(`${path.resolve(detection.root)}${path.sep}`)
-          ? detection.root
-          : detection.home;
-        writes.push(mcpConfigWrite(detection.paths.antigravityMcp, 'Antigravity MCP server config', {
-          root: antigravityMcpRoot,
-          mode: 0o600,
-        }));
+        const antigravityMcpInRoot = detection.paths.antigravityMcp.startsWith(`${path.resolve(detection.root)}${path.sep}`);
+        if (antigravityMcpInRoot || options.skipHomeConfigs !== true) {
+          writes.push(mcpConfigWrite(detection.paths.antigravityMcp, 'Antigravity MCP server config', {
+            root: antigravityMcpInRoot ? detection.root : detection.home,
+            mode: 0o600,
+          }));
+        }
       }
     }
-    if (detection.grok && !grokHooksSkipped(detection)) {
+    if (detection.grok && options.skipHomeConfigs !== true && !grokHooksSkipped(detection)) {
       writes.push({
         type: 'managed-json-transform',
         path: detection.paths.grokHooks,
@@ -3941,8 +3949,8 @@ function buildPlan(detection, options) {
     }
     writes.push(mcpConfigWrite(detection.paths.mcpJson, 'Project MCP server config'));
     // The owner's Hermes config changes only on an explicit install or update, never from the
-    // controller's background maintenance pass.
-    if (detection.hermesConfig && options.maintenance !== true && hermesTargetIsSafe(detection)) {
+    // controller's background maintenance pass or sibling managed-root passes.
+    if (detection.hermesConfig && options.maintenance !== true && options.skipHomeConfigs !== true && hermesTargetIsSafe(detection)) {
       writes.push({
         type: 'yaml-transform',
         path: detection.paths.hermesConfig,
@@ -4105,11 +4113,26 @@ function updateWrites(writes, detection, options) {
       return false;
     }
   };
+  const hasPassiveRuntime = (() => {
+    try {
+      const stat = fs.lstatSync(paths.passiveRuntime);
+      return stat.isFile() && !stat.isSymbolicLink();
+    } catch {
+      return false;
+    }
+  })();
   // With no Marrow configuration anywhere yet, update installs as it always has.
-  if (!hosts.flat().some(carriesMarrow) && !marrowManagedBlockInText(safeRead(paths.agentsMd))) return writes;
+  const hasAnyManaged = hosts.flat().some(carriesMarrow)
+    || Boolean(marrowManagedBlockInText(safeRead(paths.agentsMd)))
+    || Boolean(marrowManagedBlockInText(safeRead(paths.claudeMd)))
+    || hasPassiveRuntime;
+  if (!hasAnyManaged) return writes;
   const explicitMd = options.mode === 'md' || options.mode === 'both';
   return writes.filter((write) => {
-    if (write.type === 'md-block') return explicitMd || Boolean(marrowManagedBlockInText(safeRead(write.path)));
+    if (write.type === 'md-block') {
+      if (write.path === paths.claudeMd) return Boolean(marrowManagedBlockInText(safeRead(write.path)));
+      return explicitMd || Boolean(marrowManagedBlockInText(safeRead(write.path)));
+    }
     const host = hosts.find((files) => files.includes(write.path));
     return !host || host.some(carriesMarrow);
   });
@@ -6102,6 +6125,7 @@ function refreshManagedRoots(home, currentRoot, options = {}) {
         HOME: home,
         USERPROFILE: home,
       });
+      if (realFolder(otherDetection.root) !== otherReal) continue;
       const otherPlan = buildPlan(otherDetection, {
         ...options,
         cwd: otherRoot,
@@ -6786,6 +6810,7 @@ function runPostPluginUpdate(options, updatePath, { out = (line) => process.stdo
         update: true,
         updateOnly: true,
         skipClaudeSettings: true,
+        skipHomeConfigs: true,
         mcpTarget,
       });
       projectChanges = applyPlan(plan, { yes: true, dryRun: false, doctor: false });
@@ -7020,6 +7045,7 @@ module.exports = {
   inspectMcpConfigurations,
   staleProcessSummaryLine,
   managedRootsPath,
+  normalizeManagedRoot,
   readManagedRoots,
   writeManagedRoots,
   recordManagedRoot,

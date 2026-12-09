@@ -9,13 +9,17 @@ const test = require('node:test');
 const PINS = require('../src/pins');
 const pkg = require('../package.json');
 const {
+  buildPlan,
+  detectEnvironment,
   install,
   installSummaryLines,
   inspectMcpProcesses,
   managedRootsPath,
+  normalizeManagedRoot,
   parseArgs,
   readManagedRoots,
   recordManagedRoot,
+  refreshManagedRoots,
   runCli,
   runPostPluginUpdate,
   staleProcessSummaryLine,
@@ -586,5 +590,158 @@ test('inspectMcpProcesses detects global bin/marrow-mcp, supports macOS ps, fail
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('Barvis F1: normalizeManagedRoot rejects /, symlinks, and world-writable dirs; refreshManagedRoots skips ancestor walk-ups and honors skipHomeConfigs', () => {
+  const base = tempDir('marrow-barvis-f1-');
+  const home = path.join(base, 'home');
+  const validDir = path.join(base, 'valid-project');
+  const symlinkDir = path.join(base, 'symlink-project');
+  const worldWritableDir = path.join(base, 'world-writable');
+  const ancestorRepo = path.join(base, 'ancestor-repo');
+  const nestedSubdir = path.join(ancestorRepo, 'packages', 'sub');
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    deadRegistryHome(home);
+    fs.mkdirSync(validDir, { recursive: true, mode: 0o700 });
+    fs.symlinkSync(validDir, symlinkDir);
+    fs.mkdirSync(worldWritableDir, { recursive: true });
+    fs.chmodSync(worldWritableDir, 0o777);
+
+    // 1. Filesystem root, symlink, and world-writable dir are rejected.
+    assert.equal(normalizeManagedRoot(path.parse(base).root), null, 'filesystem root rejected');
+    assert.equal(normalizeManagedRoot(symlinkDir), null, 'symlink rejected');
+    if (process.platform !== 'win32') {
+      assert.equal(normalizeManagedRoot(worldWritableDir), null, 'world-writable dir rejected');
+    }
+    assert.equal(normalizeManagedRoot(validDir), fs.realpathSync(validDir));
+
+    // 2. refreshManagedRoots skips a recorded subdir whose detectEnvironment walks up to an unmanaged ancestor repo.
+    fs.mkdirSync(path.join(ancestorRepo, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(ancestorRepo, '.mcp.json'), JSON.stringify({
+      mcpServers: { marrow: { command: 'npx', args: ['-y', `--package=@getmarrow/mcp@${OLD}`, 'marrow-mcp'] } },
+    }, null, 2) + '\n');
+    const ancestorBefore = fs.readFileSync(path.join(ancestorRepo, '.mcp.json'), 'utf8');
+    fs.mkdirSync(path.join(nestedSubdir, '.codex'), { recursive: true });
+    fs.writeFileSync(path.join(nestedSubdir, '.codex', 'hooks.json'), JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${OLD} marrow-mcp codex-pre-action-hook` }] }] },
+    }, null, 2) + '\n');
+    recordManagedRoot(home, nestedSubdir);
+    const refreshed = refreshManagedRoots(home, validDir, { mode: 'mcp', mcpLocalRuntime: false });
+    assert.deepEqual(refreshed.refreshed_roots, [], 'walked-up ancestor repo must be skipped');
+    assert.equal(fs.readFileSync(path.join(ancestorRepo, '.mcp.json'), 'utf8'), ancestorBefore, 'ancestor repo untouched');
+
+    // 3. buildPlan honors skipHomeConfigs: emits zero writes targeting home-level grokHooks, hermesConfig, or home antigravityMcp.
+    fs.mkdirSync(path.join(home, '.grok', 'hooks'), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(home, '.hermes'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(home, '.hermes', 'config.yaml'), 'mcp_servers:\n  marrow:\n    command: npx\n', { mode: 0o600 });
+    fs.mkdirSync(path.join(home, '.gemini', 'config'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(home, '.gemini', 'config', 'mcp_config.json'), '{}\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(validDir, 'package.json'), '{"name":"valid"}\n');
+    const detection = detectEnvironment(validDir, { HOME: home, USERPROFILE: home, PATH: '' });
+    const plan = buildPlan(detection, { mode: 'mcp', skipHomeConfigs: true });
+    const resolvedValid = `${path.resolve(validDir)}${path.sep}`;
+    for (const write of plan.writes) {
+      assert.equal(path.resolve(write.path).startsWith(resolvedValid), true, `unexpected write outside project root when skipHomeConfigs=true: ${write.path}`);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Barvis F2: CLAUDE.md-only project refreshes ONLY CLAUDE.md on update without injecting new host configs or hooks', async () => {
+  const base = tempDir('marrow-barvis-f2-');
+  const home = path.join(base, 'home');
+  const project = path.join(base, 'claude-md-only');
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    deadRegistryHome(home);
+    fs.mkdirSync(path.join(project, '.codex'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.codex', 'config.toml'), '# owner\n');
+    fs.mkdirSync(path.join(project, '.cursor'), { recursive: true });
+    const oldClaudeMd = `# My Project\n\n<!-- marrow:passive-start -->\nUse \`npx -y --package=@getmarrow/mcp@${OLD} marrow-mcp setup\`.\n<!-- marrow:passive-end -->\n`;
+    fs.writeFileSync(path.join(project, 'CLAUDE.md'), oldClaudeMd);
+
+    await install({
+      cwd: project,
+      home,
+      mode: 'mcp',
+      yes: true,
+      dryRun: false,
+      doctor: false,
+      update: true,
+      repair: true,
+      updateOnly: true,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      controller: false,
+      apiKey: '',
+      baseUrl: 'https://api.getmarrow.ai',
+      agentId: '',
+      mcpLocalRuntime: false,
+      mcpRegistryMetadata: null,
+      processCommands: [],
+    });
+
+    const updatedClaudeMd = fs.readFileSync(path.join(project, 'CLAUDE.md'), 'utf8');
+    assert.equal(updatedClaudeMd.includes(OLD), false, 'CLAUDE.md updated from old version');
+    assert.ok(updatedClaudeMd.includes(PIN), 'CLAUDE.md refreshed to pinned version');
+    for (const unexpected of [
+      '.mcp.json',
+      path.join('.claude', 'settings.json'),
+      path.join('.codex', 'hooks.json'),
+      path.join('.cursor', 'hooks.json'),
+      path.join('.cursor', 'mcp.json'),
+      'AGENTS.md',
+    ]) {
+      assert.equal(fs.existsSync(path.join(project, unexpected)), false, `CLAUDE.md-only update must not create ${unexpected}`);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Barvis F3: removeOtherRuntimes refuses to delete anything when ~/.marrow or ~/.marrow/runtime is a symlink or unsafe', () => {
+  if (process.platform === 'win32') return;
+  const base = tempDir('marrow-barvis-f3-');
+  const outside = path.join(base, 'outside-store');
+  try {
+    // Case A: ~/.marrow/runtime is a symlink pointing to an outside directory containing a sibling folder.
+    const homeA = path.join(base, 'home-a');
+    fs.mkdirSync(path.join(homeA, '.marrow'), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(outside, 'mcp', OLD), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(outside, 'mcp', PIN), { recursive: true, mode: 0o700 });
+    fs.chmodSync(outside, 0o700);
+    fs.chmodSync(path.join(outside, 'mcp'), 0o700);
+    fs.symlinkSync(outside, path.join(homeA, '.marrow', 'runtime'));
+
+    assert.deepEqual(removeOtherRuntimes(homeA, PIN), []);
+    assert.equal(fs.existsSync(path.join(outside, 'mcp', OLD)), true, 'symlinked runtime ancestor must not be traversed or deleted');
+
+    // Case B: ~/.marrow itself is a symlink.
+    const homeB = path.join(base, 'home-b');
+    fs.mkdirSync(homeB, { recursive: true, mode: 0o700 });
+    const outsideMarrow = path.join(base, 'outside-marrow');
+    fs.mkdirSync(path.join(outsideMarrow, 'runtime', 'mcp', OLD), { recursive: true, mode: 0o700 });
+    for (const dir of [outsideMarrow, path.join(outsideMarrow, 'runtime'), path.join(outsideMarrow, 'runtime', 'mcp')]) {
+      fs.chmodSync(dir, 0o700);
+    }
+    fs.symlinkSync(outsideMarrow, path.join(homeB, '.marrow'));
+
+    assert.deepEqual(removeOtherRuntimes(homeB, PIN), []);
+    assert.equal(fs.existsSync(path.join(outsideMarrow, 'runtime', 'mcp', OLD)), true, 'symlinked .marrow ancestor must not be traversed or deleted');
+
+    // Case C: ~/.marrow has loose permissions (0o777).
+    const homeC = path.join(base, 'home-c');
+    fs.mkdirSync(path.join(homeC, '.marrow', 'runtime', 'mcp', OLD), { recursive: true, mode: 0o700 });
+    fs.chmodSync(path.join(homeC, '.marrow', 'runtime'), 0o700);
+    fs.chmodSync(path.join(homeC, '.marrow', 'runtime', 'mcp'), 0o700);
+    fs.chmodSync(path.join(homeC, '.marrow'), 0o777);
+
+    assert.deepEqual(removeOtherRuntimes(homeC, PIN), []);
+    assert.equal(fs.existsSync(path.join(homeC, '.marrow', 'runtime', 'mcp', OLD)), true, 'loose-mode .marrow ancestor must abort removal');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });

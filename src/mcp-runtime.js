@@ -142,7 +142,9 @@ function writeMinRuntimeVersion(home, version, { platform = process.platform } =
 function removeOtherRuntimes(home, keep, { platform = process.platform, staleMs = STALE_ARTIFACT_MS } = {}) {
   const root = runtimeRoot(home);
   const removed = [];
-  if (!home || !privateDirOk(root, platform)) return removed;
+  if (!home) return removed;
+  const dirs = [path.join(home, '.marrow'), path.dirname(root), root];
+  if (!dirs.every((dir) => privateDirOk(dir, platform))) return removed;
   let realRoot;
   try {
     realRoot = fs.realpathSync(root);
