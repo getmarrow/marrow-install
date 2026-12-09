@@ -78,7 +78,7 @@ test('concurrent first installs leave one verified copy and no stage; hooks star
     for (const deadline = Date.now() + 60_000; Date.now() < deadline && fs.readdirSync(root).some((name) => name.endsWith('.lock'));) {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    assert.deepEqual(fs.readdirSync(path.dirname(runtimeDir(home, PIN))).filter((name) => !name.startsWith('.heal-')), [PIN], 'one copy, no stage left behind');
+    assert.deepEqual(fs.readdirSync(path.dirname(runtimeDir(home, PIN))).filter((name) => !name.startsWith('.heal-')).sort(), ['.min-version', PIN].sort(), 'one copy, .min-version floor, no stage left behind');
     const after = spawnSync('/bin/sh', ['-c', command], { env, input: '{}', encoding: 'utf8' });
     assert.equal(after.status, 0, after.stderr);
     assert.equal(after.stdout, '{"local":true}');

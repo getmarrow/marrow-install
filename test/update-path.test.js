@@ -271,7 +271,7 @@ test('UP-9 / INST-2 through the CLI: `update` on a plugin install opens no key f
     assert.equal(child.status, 0, child.stdout + child.stderr);
     assert.deepEqual(fx.argv(), UPDATE_ARGV('user'));
     const opened = fs.readFileSync(spy, 'utf8').split('\n').filter((entry) => entry.startsWith(fx.root));
-    assert.deepEqual(opened.filter((entry) => entry.includes(`${path.sep}.marrow`)), []);
+    assert.deepEqual(opened.filter((entry) => entry.includes(`${path.sep}.marrow${path.sep}env`)), []);
     for (const value of [env.MARROW_API_KEY, fx.secret]) assert.equal(`${child.stdout}${child.stderr}`.includes(value), false);
     assert.match(child.stdout, /\/reload-plugins/);
     assert.equal(exactCopies(fx.userSettings).length, 4);

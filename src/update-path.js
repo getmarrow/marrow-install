@@ -390,7 +390,7 @@ function confirmedByOwner(out, terminal) {
 function runUpdatePath(options, { env = process.env, out = (line) => process.stdout.write(`${line}\n`), timeoutMs = CLAUDE_TIMEOUT_MS, terminal = OWNER_TERMINAL } = {}) {
   if (options.removeUserDuplicate && !confirmedByOwner(out, terminal)) {
     process.exitCode = 1;
-    return { done: true };
+    return { done: true, kind: 'refused' };
   }
   const home = path.resolve(options.home || options.cwd);
   const project = path.resolve(options.cwd || home);
@@ -402,8 +402,17 @@ function runUpdatePath(options, { env = process.env, out = (line) => process.std
   } else if (found.kind === 'unknown') {
     out(`Marrow update: the install kind could not be classified (${found.reason}). Nothing was changed. To update a Claude Code plugin by hand, run:\n  ${manualSteps('<scope>').join('\n  ')}\nthen /reload-plugins. For a settings-hook install without a plugin, remove the plugin records first, then run npx -y @getmarrow/install@latest update.\n${CURSOR_STEPS}`);
   }
-  process.exitCode = found.kind === 'plugin' ? updatePlugin(found, { home, project, env, out, timeoutMs, removeUser: options.removeUserDuplicate === true }) : 1;
-  return { done: true };
+  const exitCode = found.kind === 'plugin' ? updatePlugin(found, { home, project, env, out, timeoutMs, removeUser: options.removeUserDuplicate === true }) : 1;
+  process.exitCode = exitCode;
+  return {
+    done: true,
+    kind: found.kind === 'plugin' ? 'plugin' : found.kind === 'settings' ? 'refused' : 'unknown',
+    ...(found.scope ? { scope: found.scope } : {}),
+    ...(found.version ? { before: found.version } : {}),
+    home,
+    project,
+    exitCode,
+  };
 }
 
 // After a settings-hook update: the doctor lines, only when the pinned version moved (an up-to-date run prints as before).

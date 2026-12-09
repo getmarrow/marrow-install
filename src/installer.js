@@ -52,8 +52,14 @@ const {
   mcpServerLaunch,
   mcpServerLaunchVersion,
   mcpServerUsesNpx,
+  pruneOldCaches,
+  pruneOldHostPluginCaches,
+  pruneOldNpxCaches,
+  readMinRuntimeVersion,
   removeMcpRuntime,
+  removeOtherRuntimes,
   verifyMcpRuntime,
+  writeMinRuntimeVersion,
 } = require('./mcp-runtime');
 const {
   MCP_ADAPTER_VERSION,
@@ -651,10 +657,10 @@ function readMcpPackageVersion(packageRoot) {
 function packageMcpVersion(command) {
   const normalized = String(command || '').replace(/\0/g, ' ');
   const packageRoots = [];
-  for (const match of normalized.matchAll(/(\/[^\s]+\/node_modules\/@getmarrow\/mcp)(?:\/|\s|$)/g)) {
+  for (const match of normalized.matchAll(/((?:\/|[A-Za-z]:[\\/])[^\s]+[\\/]node_modules[\\/]@getmarrow[\\/]mcp)(?:[\\/]|\s|$)/g)) {
     packageRoots.push(match[1]);
   }
-  for (const match of normalized.matchAll(/(\/[^\s]+\/node_modules\/\.bin\/marrow-mcp)(?:\s|$)/g)) {
+  for (const match of normalized.matchAll(/((?:\/|[A-Za-z]:[\\/])[^\s]+[\\/]node_modules[\\/]\.bin[\\/]marrow-mcp(?:\.cmd)?)(?:\s|$)/g)) {
     const binPath = match[1];
     packageRoots.push(path.resolve(path.dirname(binPath), '..', '@getmarrow', 'mcp'));
     try {
@@ -665,6 +671,20 @@ function packageMcpVersion(command) {
     } catch {
       // The derived package root still gives a deterministic best-effort lookup.
     }
+  }
+  for (const match of normalized.matchAll(/((?:\/|[A-Za-z]:[\\/])[^\s]+[\\/]bin[\\/]marrow-mcp(?:\.cmd)?)(?:\s|$)/g)) {
+    const binPath = match[1];
+    try {
+      const resolved = fs.realpathSync(binPath);
+      const marker = `${path.sep}node_modules${path.sep}@getmarrow${path.sep}mcp${path.sep}`;
+      const markerIndex = resolved.indexOf(marker);
+      if (markerIndex >= 0) packageRoots.push(resolved.slice(0, markerIndex + marker.length - 1));
+    } catch {
+      // Fall back to standard global prefix layouts relative to bin/marrow-mcp.
+    }
+    packageRoots.push(path.resolve(path.dirname(binPath), '..', 'lib', 'node_modules', '@getmarrow', 'mcp'));
+    packageRoots.push(path.resolve(path.dirname(binPath), '..', 'node_modules', '@getmarrow', 'mcp'));
+    packageRoots.push(path.resolve(path.dirname(binPath), '..', '@getmarrow', 'mcp'));
   }
   for (const packageRoot of [...new Set(packageRoots)]) {
     const version = readMcpPackageVersion(packageRoot);
@@ -678,68 +698,136 @@ function isMcpProcessCommand(command) {
   const args = (raw.includes('\0') ? raw.split('\0') : raw.trim().split(/\s+/)).filter(Boolean);
   if (!args.length) return false;
 
-  const executable = path.basename(args[0]);
+  const executable = path.basename(args[0]).toLowerCase();
   if (new Set(['bash', 'bwrap', 'dash', 'fish', 'sh', 'zsh']).has(executable)) return false;
-  if (executable === 'marrow-mcp') return true;
+  if (executable === 'marrow-mcp' || executable === 'marrow-mcp.cmd') return true;
   // The verified local runtime: node on the inline loader with the pinned package spec.
-  if (executable === 'node' && args[1] === '-e' && args.includes('marrow-mcp')
+  if ((executable === 'node' || executable === 'node.exe') && args[1] === '-e' && args.includes('marrow-mcp')
     && args.some((arg) => /^--package=@getmarrow\/mcp@\d+\.\d+\.\d+$/.test(arg))) return true;
 
-  if (executable === 'node'
+  if ((executable === 'node' || executable === 'node.exe')
     && args[1]
-    && /(?:^|\/)node_modules\/(?:@getmarrow\/mcp(?:\/|$)|\.bin\/marrow-mcp$)/.test(args[1])) {
+    && /(?:^|[\\/])(?:node_modules[\\/](?:@getmarrow[\\/]mcp(?:[\\/]|$)|\.bin[\\/]marrow-mcp(?:\.cmd)?$)|bin[\\/]marrow-mcp(?:\.cmd)?$)/.test(args[1])) {
     return true;
   }
 
   const packageManagers = new Set(['bun', 'bunx', 'npm', 'npm-cli.js', 'npx', 'npx-cli.js', 'pnpm', 'pnpx', 'yarn']);
-  const runner = executable === 'node' && args[1] ? path.basename(args[1]) : executable;
+  const runner = (executable === 'node' || executable === 'node.exe') && args[1] ? path.basename(args[1]).toLowerCase() : executable;
   return packageManagers.has(runner)
     && args.some((arg) => /^(?:--package=)?@getmarrow\/mcp(?:@[^\s]+)?$/.test(arg));
 }
 
-function readLinuxProcessCommands(procRoot = '/proc') {
-  if (process.platform !== 'linux') return [];
+function readLinuxProcesses(procRoot = '/proc') {
   try {
-    return fs.readdirSync(procRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && /^\d+$/.test(entry.name))
-      .map((entry) => {
-        try {
-          return fs.readFileSync(path.join(procRoot, entry.name, 'cmdline'), 'utf8');
-        } catch {
-          return '';
-        }
-      })
-      .filter(Boolean);
+    const entries = fs.readdirSync(procRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^\d+$/.test(entry.name));
+    const processes = [];
+    for (const entry of entries) {
+      try {
+        const command = fs.readFileSync(path.join(procRoot, entry.name, 'cmdline'), 'utf8');
+        if (command) processes.push({ pid: Number(entry.name), command });
+      } catch {
+        // Process exited or unreadable; skip cleanly.
+      }
+    }
+    return { available: true, processes };
   } catch {
-    return [];
+    return { available: false, processes: [] };
   }
 }
 
+function readMacOsProcesses(options = {}) {
+  try {
+    const result = typeof options.psRunner === 'function'
+      ? options.psRunner()
+      : spawnSync('ps', ['-axo', 'pid=,command='], {
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true,
+        shell: false,
+      });
+    if (!result || result.error || result.status !== 0 || typeof result.stdout !== 'string') {
+      return { available: false, processes: [] };
+    }
+    const processes = [];
+    for (const line of result.stdout.split(/\r?\n/)) {
+      const match = /^\s*(\d+)\s+(.+)$/.exec(line);
+      if (match) processes.push({ pid: Number(match[1]), command: match[2].trim() });
+    }
+    return { available: true, processes };
+  } catch {
+    return { available: false, processes: [] };
+  }
+}
+
+function staleProcessSummaryLine(mcpProcesses) {
+  if (!mcpProcesses || mcpProcesses.healthy || mcpProcesses.ahead_unverified) return null;
+  const staleDetails = Array.isArray(mcpProcesses.stale_processes) ? mcpProcesses.stale_processes : [];
+  const allDetails = Array.isArray(mcpProcesses.active_process_details) ? mcpProcesses.active_process_details : [];
+  const items = [];
+  if (staleDetails.length > 0) {
+    for (const entry of staleDetails) {
+      items.push(Number.isInteger(entry.pid) ? `${entry.version} (PID ${entry.pid})` : entry.version);
+    }
+  } else if (Array.isArray(mcpProcesses.stale_versions) && mcpProcesses.stale_versions.length > 0) {
+    for (const version of mcpProcesses.stale_versions) items.push(version);
+  }
+  const unknownDetails = allDetails.filter((entry) => entry.version === 'unknown');
+  if (unknownDetails.length > 0) {
+    for (const entry of unknownDetails) {
+      items.push(Number.isInteger(entry.pid) ? `unknown (PID ${entry.pid})` : 'version-unknown');
+    }
+  } else if (mcpProcesses.unknown_version_processes > 0) {
+    items.push(`${mcpProcesses.unknown_version_processes} version-unknown`);
+  }
+  if (items.length === 0) return null;
+  return `Stale running marrow-mcp process(es) still active: ${items.join(', ')}. Restart your agent harnesses so they switch to @getmarrow/mcp@${mcpProcesses.expected_version}.`;
+}
+
 function inspectMcpProcesses(options = {}) {
-  const commands = Array.isArray(options.commands)
-    ? options.commands.map(String)
-    : readLinuxProcessCommands(options.procRoot);
-  const active = commands
-    .filter(isMcpProcessCommand)
-    .map((command) => explicitMcpVersion(command) || packageMcpVersion(command) || 'unknown');
+  const platform = options.platform || process.platform;
+  let available = false;
+  let processes = [];
+  if (Array.isArray(options.commands)) {
+    available = true;
+    processes = options.commands.map((entry) => (
+      entry && typeof entry === 'object' && !Array.isArray(entry)
+        ? { pid: Number.isInteger(entry.pid) ? entry.pid : null, command: String(entry.command || '') }
+        : { pid: null, command: String(entry) }
+    ));
+  } else if (platform === 'linux') {
+    ({ available, processes } = readLinuxProcesses(options.procRoot));
+  } else if (platform === 'darwin') {
+    ({ available, processes } = readMacOsProcesses({ psRunner: options.psRunner }));
+  }
+  const activeDetails = processes
+    .filter((entry) => isMcpProcessCommand(entry.command))
+    .map((entry) => ({
+      pid: entry.pid,
+      version: explicitMcpVersion(entry.command) || packageMcpVersion(entry.command) || 'unknown',
+    }));
+  const active = activeDetails.map((entry) => entry.version);
   const versions = [...new Set(active.filter((version) => version !== 'unknown'))].sort();
   const expectedVersion = expectedMcpInspectionVersion(options);
   const unknownVersionProcesses = active.filter((version) => version === 'unknown').length;
   const aheadUnverifiedVersions = unverifiedAheadMcpVersions(versions, expectedVersion);
   const staleVersions = versions.filter((version) => version !== expectedVersion
     && !aheadUnverifiedVersions.includes(version));
+  const staleProcesses = activeDetails.filter((entry) => staleVersions.includes(entry.version));
   const mixedVersions = versions.length > 1 || (versions.length > 0 && unknownVersionProcesses > 0);
   const stale = staleVersions.length > 0;
   const aheadUnverified = aheadUnverifiedVersions.length > 0;
   const needsRepair = stale || mixedVersions || unknownVersionProcesses > 0 || aheadUnverified;
   const automaticRepairSuppressed = aheadUnverified;
   return {
-    available: process.platform === 'linux' || Array.isArray(options.commands),
+    available,
     expected_version: expectedVersion,
     active_processes: active.length,
     active_versions: versions,
+    active_process_details: activeDetails,
     unknown_version_processes: unknownVersionProcesses,
     stale_versions: staleVersions,
+    stale_processes: staleProcesses,
     ahead_unverified: aheadUnverified,
     ahead_unverified_versions: aheadUnverifiedVersions,
     mixed_versions: mixedVersions,
@@ -887,7 +975,7 @@ function argumentLabel(arg) {
 }
 
 // Operation words parseArgs accepts. A --key value equal to one of these is a missing key.
-const SUBCOMMAND_WORDS = new Set(['activate', 'update', 'repair', 'uninstall', 'doctor', 'check']);
+const SUBCOMMAND_WORDS = new Set(['activate', 'update', 'upgrade', 'repair', 'uninstall', 'doctor', 'check']);
 
 function parseArgs(argv, env = process.env) {
   const options = {
@@ -942,14 +1030,14 @@ function parseArgs(argv, env = process.env) {
       explicitOperation = true;
       options.yes = true;
     }
-    else if (arg === '--repair' || arg === 'repair' || arg === 'update' || arg === '--update') {
+    else if (arg === '--repair' || arg === 'repair' || arg === 'update' || arg === '--update' || arg === 'upgrade' || arg === '--upgrade') {
       explicitOperation = true;
       options.repair = true;
       options.yes = true;
       options.update = true;
-      // `update` refreshes what Marrow already configured; `repair` restores every managed
-      // surface as before (a repair word anywhere wins).
-      options.updateOnly = (arg === 'update' || arg === '--update') && options.updateOnly !== false;
+      // `update` / `upgrade` refreshes what Marrow already configured; `repair` restores every
+      // managed surface as before (a repair word anywhere wins).
+      options.updateOnly = (arg === 'update' || arg === '--update' || arg === 'upgrade' || arg === '--upgrade') && options.updateOnly !== false;
     }
     else if (arg === '--remove-user-duplicate') options.removeUserDuplicate = options.removeUserDuplicate ? 'repeated' : true;
     else if (arg === '--dry-run') {
@@ -1066,8 +1154,9 @@ function usage() {
   npx @getmarrow/install --dry-run
   npx @getmarrow/install activate
   npx @getmarrow/install --yes
+  npx -y @getmarrow/install@latest update [--remove-user-duplicate]
+  npx -y @getmarrow/install@latest upgrade
   npx @getmarrow/install --repair
-  npx @getmarrow/install update [--remove-user-duplicate]
   npx @getmarrow/install doctor
   npx @getmarrow/install doctor --self-test
   npx @getmarrow/install verify <record.json> <signing-key.pem>
@@ -1082,7 +1171,8 @@ Options:
   --dry-run                Print planned changes without writing
   --doctor                 Check install health without writing
   doctor --self-test       Same as doctor, which already runs the server self-test: run it after restarting the harness
-  update                   Refresh already-configured Marrow surfaces and exact package pins without adding new hosts
+  update, upgrade          Single update command: refresh all configured Marrow surfaces, home configs, and recorded
+                           managed repos to the latest version and permanently remove all older cached versions (no rollback)
   --remove-user-duplicate  With update: remove an older user-level hook copy already covered by a verified plugin
   --repair                 Write or restore every detected managed hook/config surface, then run self-test and status check
   verify                   Verify a signed Marrow audit bundle offline against its signing public key
@@ -3208,6 +3298,181 @@ function upsertMcpServerConfig(filePath, options = {}) {
   return JSON.stringify(config, null, 2) + '\n';
 }
 
+const MANAGED_ROOTS_FILE = 'managed-roots.json';
+const MANAGED_ROOTS_SCHEMA = 'marrow-managed-roots.v1';
+const MAX_MANAGED_ROOTS = 200;
+
+function managedRootsPath(home) {
+  return path.join(path.resolve(home), '.marrow', MANAGED_ROOTS_FILE);
+}
+
+function normalizeManagedRoot(candidate) {
+  if (typeof candidate !== 'string' || !candidate.trim() || /[\n\r\0]/.test(candidate)) return null;
+  const resolved = path.resolve(candidate);
+  if (!path.isAbsolute(resolved)) return null;
+  try {
+    const stat = fs.lstatSync(resolved);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+    const real = fs.realpathSync(resolved);
+    if (!path.isAbsolute(real) || /[\n\r\0]/.test(real)) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+function readManagedRoots(home) {
+  if (!home) return [];
+  const filePath = managedRootsPath(home);
+  const directory = path.dirname(filePath);
+  try {
+    const dirStat = fs.lstatSync(directory);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !ownerOnly(dirStat, 0o022)) return [];
+    const fileStat = fs.lstatSync(filePath);
+    if (!fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.size > 256 * 1024) return [];
+    if (!ownerOnly(fileStat, 0o077)) return [];
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || parsed.schema !== MANAGED_ROOTS_SCHEMA || !Array.isArray(parsed.roots)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const entry of parsed.roots) {
+      if (typeof entry !== 'string' || !path.isAbsolute(entry) || /[\n\r\0]/.test(entry)) continue;
+      if (seen.has(entry)) continue;
+      seen.add(entry);
+      out.push(entry);
+      if (out.length >= MAX_MANAGED_ROOTS) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function writeManagedRoots(home, roots) {
+  if (!home) return [];
+  const filePath = managedRootsPath(home);
+  const directory = path.dirname(filePath);
+  if (!exists(directory)) fs.mkdirSync(directory, { mode: 0o700 });
+  const dirStat = fs.lstatSync(directory);
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !ownerOnly(dirStat, 0o022)) return [];
+  try {
+    const existingStat = fs.lstatSync(filePath);
+    if (existingStat.isSymbolicLink() || !existingStat.isFile()) return [];
+  } catch {
+    // absent
+  }
+  const seen = new Set();
+  const deduped = [];
+  for (const entry of Array.isArray(roots) ? roots : []) {
+    const normalized = normalizeManagedRoot(entry);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    deduped.push(normalized);
+  }
+  const capped = deduped.slice(-MAX_MANAGED_ROOTS);
+  const text = `${JSON.stringify({ schema: MANAGED_ROOTS_SCHEMA, roots: capped }, null, 2)}\n`;
+  try {
+    if (fs.existsSync(filePath) && fs.readFileSync(filePath, 'utf8') === text) {
+      if (process.platform !== 'win32' && (fs.lstatSync(filePath).mode & 0o077) !== 0) {
+        fs.chmodSync(filePath, 0o600);
+      }
+      return capped;
+    }
+  } catch {
+    // rewrite below
+  }
+  const tempPath = path.join(directory, `.${MANAGED_ROOTS_FILE}.${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+  let descriptor = -1;
+  try {
+    descriptor = fs.openSync(tempPath, 'wx', 0o600);
+    if (process.platform !== 'win32') fs.fchmodSync(descriptor, 0o600);
+    fs.writeFileSync(descriptor, text);
+    fs.closeSync(descriptor);
+    descriptor = -1;
+    fs.renameSync(tempPath, filePath);
+  } finally {
+    if (descriptor !== -1) fs.closeSync(descriptor);
+    if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+  }
+  return capped;
+}
+
+function recordManagedRoot(home, root) {
+  try {
+    const normalized = normalizeManagedRoot(root);
+    if (!normalized) return [];
+    const existing = readManagedRoots(home).filter((entry) => entry !== normalized);
+    existing.push(normalized);
+    return writeManagedRoots(home, existing);
+  } catch {
+    return [];
+  }
+}
+
+// Rewrites ONLY existing `marrow` entries inside ~/.claude.json (top-level `mcpServers.marrow`
+// and/or per-project `projects[<path>].mcpServers.marrow`) without touching any other field or
+// creating new entries where none existed.
+function upsertClaudeJsonMcpServers(filePath, options = {}) {
+  const before = safeRead(filePath);
+  if (!before) return before;
+  let config;
+  try {
+    config = JSON.parse(before);
+  } catch {
+    return before;
+  }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return before;
+  const serverVersion = compatibleMcpTargetVersion(options.mcpVersion) ? options.mcpVersion : MCP_ADAPTER_VERSION;
+  const launch = mcpServerLaunch(serverVersion, {
+    platform: options.hookPlatform || process.platform,
+    ...(options.mcpIntegrity && serverVersion === options.mcpVersion ? { integrity: options.mcpIntegrity } : {}),
+  });
+  const baseUrl = String(options.baseUrl || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL;
+  const SAFE_KEYS = new Set([
+    'MARROW_BASE_URL',
+    'MARROW_FLEET_AGENT_ID',
+    'MARROW_TOOL_PROFILE',
+    'MARROW_CLIENT',
+    'MARROW_PASSIVE_TOKEN_USAGE',
+    'MARROW_PASSIVE_VALUE_REPORT',
+    'MARROW_VALUE_REPORT_PERIOD',
+    'MARROW_AGENT_RUNTIME',
+    'MARROW_WORKFLOW_GATE',
+    'MARROW_REQUIRE_OUTCOME_CLOSURE',
+    'MARROW_PASSIVE_BRIEF',
+    'MARROW_ENFORCEMENT_MODE',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+  ]);
+  const rewriteEntry = (entry) => {
+    const existingEnv = entry?.env && typeof entry.env === 'object' && !Array.isArray(entry.env) ? entry.env : {};
+    const env = { MARROW_BASE_URL: baseUrl };
+    for (const [key, value] of Object.entries(existingEnv)) {
+      if (typeof value !== 'string') continue;
+      const upper = key.toUpperCase();
+      if (upper === 'MARROW_API_KEY' || upper === 'MARROW_KEY') continue;
+      if (SAFE_KEYS.has(key)) env[key] = value;
+    }
+    return { ...launch, env };
+  };
+  let touched = false;
+  if (config.mcpServers && typeof config.mcpServers === 'object' && !Array.isArray(config.mcpServers) && config.mcpServers.marrow && typeof config.mcpServers.marrow === 'object') {
+    config.mcpServers.marrow = rewriteEntry(config.mcpServers.marrow);
+    touched = true;
+  }
+  if (config.projects && typeof config.projects === 'object' && !Array.isArray(config.projects)) {
+    for (const projectConfig of Object.values(config.projects)) {
+      if (projectConfig && typeof projectConfig === 'object' && projectConfig.mcpServers && typeof projectConfig.mcpServers === 'object'
+        && !Array.isArray(projectConfig.mcpServers) && projectConfig.mcpServers.marrow && typeof projectConfig.mcpServers.marrow === 'object') {
+        projectConfig.mcpServers.marrow = rewriteEntry(projectConfig.mcpServers.marrow);
+        touched = true;
+      }
+    }
+  }
+  return touched ? `${JSON.stringify(config, null, 2)}\n` : before;
+}
+
 function inspectSdkDependency(detection, { sdkMode = false } = {}) {
   // No SDK advice unless this project uses the SDK or the owner asked for the SDK runtime.
   if (!sdkMode && !sdkUseDetected(detection)) {
@@ -3596,7 +3861,7 @@ function buildPlan(detection, options) {
   }
 
   if (mode === 'mcp' || mode === 'both') {
-    if (detection.claudeCode && !windowsHookWriteSkipped(detection, 'claude-code')) {
+    if (detection.claudeCode && options.skipClaudeSettings !== true && !windowsHookWriteSkipped(detection, 'claude-code')) {
       writes.push({
         type: 'json-transform',
         path: detection.paths.claudeSettings,
@@ -3710,6 +3975,16 @@ function buildPlan(detection, options) {
       type: 'md-block',
       path: detection.paths.agentsMd,
       label: 'Agent instructions',
+      block: retarget(passiveInstructions({ hostApprovals })),
+    });
+  }
+
+  // CLAUDE.md: only refresh when it already carries a Marrow managed block (never create a new block).
+  if ((mode === 'md' || mode === 'both' || mode === 'mcp') && marrowManagedBlockInText(safeRead(detection.paths.claudeMd))) {
+    writes.push({
+      type: 'md-block',
+      path: detection.paths.claudeMd,
+      label: 'Claude agent instructions',
       block: retarget(passiveInstructions({ hostApprovals })),
     });
   }
@@ -5576,6 +5851,282 @@ function hermesWiringReport(detection, changes, options, planMode, selfTest = nu
   };
 }
 
+// Refreshes ALL existing Marrow-managed home-level configs (~/.claude/settings.json, ~/.claude.json,
+// ~/.cursor/mcp.json, ~/.mcp.json, ~/.gemini/config/mcp_config.json, ~/.gemini/config/hooks.json,
+// ~/.grok/hooks/marrow.json, ~/.hermes/config.yaml, ~/CLAUDE.md, ~/AGENTS.md) ONLY when each file
+// already exists as a safe regular file containing Marrow blocks/entries.
+function refreshHomeManagedConfigs(home, options = {}) {
+  if (!home) return [];
+  const resolvedHome = path.resolve(home);
+  try {
+    const stat = fs.lstatSync(resolvedHome);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return [];
+  } catch {
+    return [];
+  }
+  const handled = new Set(
+    (Array.isArray(options.alreadyHandledPaths) ? options.alreadyHandledPaths : [])
+      .filter(Boolean)
+      .map((entry) => {
+        try {
+          return fs.realpathSync(entry);
+        } catch {
+          return path.resolve(entry);
+        }
+      }),
+  );
+  const wasHandled = (filePath) => {
+    const resolved = path.resolve(filePath);
+    if (handled.has(resolved)) return true;
+    try {
+      return handled.has(fs.realpathSync(resolved));
+    } catch {
+      return false;
+    }
+  };
+  const safeFileText = (filePath, maxBytes = 2 * 1024 * 1024) => {
+    try {
+      const stat = fs.lstatSync(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) return null;
+      return fs.readFileSync(filePath, 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  const target = executableMcpTarget(options);
+  const mcpTargetVersion = target.version;
+  const mcpTargetIntegrity = target.integrity;
+  const hookPlatform = options.hookPlatform || process.platform;
+  const hostApprovals = hostApprovalHooksSupported(mcpTargetVersion);
+  const localize = (text, filePath) => localizeHookSettingsText(text, mcpTargetVersion, {
+    platform: hookPlatform,
+    integrity: mcpTargetIntegrity,
+    previousText: filePath ? safeRead(filePath) : null,
+  });
+  const retarget = (value) => retargetMcpPackageSpec(value, mcpTargetVersion);
+  const baseUrl = String(options.baseUrl || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL;
+  const agentId = String(options.agentId || '').trim();
+  const mcpConfigOptions = {
+    agentId,
+    baseUrl,
+    toolProfile: options.toolProfile,
+    derivedAgentIds: derivedAgentIdsFor(resolvedHome),
+    allowlist: options.identityAllowlist || identityAllowlist(),
+    identityRecord: readIdentityRecord(resolvedHome),
+    preRecordScope: { homeScope: true, home: resolvedHome },
+    explicitAgentId: options.agentIdFromArg === true && Boolean(agentId),
+    mcpVersion: mcpTargetVersion,
+    mcpIntegrity: mcpTargetIntegrity,
+    hookPlatform,
+    home: resolvedHome,
+  };
+  const homeDetection = detectEnvironment(resolvedHome, {
+    ...process.env,
+    HOME: resolvedHome,
+    USERPROFILE: resolvedHome,
+  });
+  const writes = [];
+  const addMcpConfig = (filePath, label, extra = {}) => {
+    if (wasHandled(filePath)) return;
+    const raw = safeFileText(filePath);
+    if (!raw || !MARROW_MANAGED_TEXT_RE.test(raw)) return;
+    const write = { type: 'json-transform', path: filePath, root: resolvedHome, label, identityDivergence: [], identityKept: [], ...extra };
+    write.transform = (targetPath) => {
+      write.identityDivergence = [];
+      write.identityKept = [];
+      write.identityRecordInvalid = false;
+      return retarget(upsertMcpServerConfig(targetPath, {
+        ...mcpConfigOptions,
+        onDivergence: (divergence) => write.identityDivergence.push(divergence),
+        onKept: (kept) => write.identityKept.push(kept),
+        onRecordInvalid: () => { write.identityRecordInvalid = true; },
+        onApplied: (appliedId) => { write.appliedAgentId = appliedId; },
+      }));
+    };
+    writes.push(write);
+  };
+
+  // 1. ~/.claude/settings.json (only when not owned by a Claude Code plugin)
+  const homeClaudeSettings = path.join(resolvedHome, '.claude', 'settings.json');
+  if (options.skipClaudeSettings !== true && !wasHandled(homeClaudeSettings) && !windowsHookWriteSkipped(homeDetection, 'claude-code')) {
+    const raw = safeFileText(homeClaudeSettings);
+    if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
+      writes.push({
+        type: 'json-transform',
+        path: homeClaudeSettings,
+        root: resolvedHome,
+        label: 'Home Claude Code MCP passive hooks',
+        transform: (filePath) => localize(retarget(upsertClaudeHooks(filePath, { hostApprovals })), filePath),
+      });
+    }
+  }
+
+  // 2. ~/.claude.json (only when it already holds a marrow MCP server entry)
+  const homeClaudeJson = path.join(resolvedHome, '.claude.json');
+  if (!wasHandled(homeClaudeJson)) {
+    const raw = safeFileText(homeClaudeJson, 5 * 1024 * 1024);
+    if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
+      writes.push({
+        type: 'json-transform',
+        path: homeClaudeJson,
+        root: resolvedHome,
+        label: 'Home Claude Code MCP config',
+        transform: (filePath) => retarget(upsertClaudeJsonMcpServers(filePath, mcpConfigOptions)),
+      });
+    }
+  }
+
+  // 3. ~/.cursor/mcp.json, ~/.mcp.json, ~/.gemini/config/mcp_config.json
+  addMcpConfig(path.join(resolvedHome, '.cursor', 'mcp.json'), 'Home Cursor MCP server config');
+  addMcpConfig(path.join(resolvedHome, '.mcp.json'), 'Home MCP server config');
+  addMcpConfig(path.join(resolvedHome, '.gemini', 'config', 'mcp_config.json'), 'Home Antigravity MCP server config', { mode: 0o600 });
+
+  // 4. ~/.gemini/config/hooks.json
+  const homeGeminiHooks = path.join(resolvedHome, '.gemini', 'config', 'hooks.json');
+  if (!wasHandled(homeGeminiHooks) && !homeDetection.windowsHooksSkipped) {
+    const raw = safeFileText(homeGeminiHooks);
+    if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
+      writes.push({
+        type: 'json-transform',
+        path: homeGeminiHooks,
+        root: resolvedHome,
+        mode: 0o600,
+        label: 'Home Antigravity CLI native hooks',
+        transform: (filePath) => localize(retarget(upsertAntigravityHooks(filePath)), filePath),
+      });
+    }
+  }
+
+  // 5. ~/.grok/hooks/marrow.json
+  const homeGrokHooks = path.join(resolvedHome, '.grok', 'hooks', 'marrow.json');
+  if (!wasHandled(homeGrokHooks) && !grokHooksSkipped(homeDetection)) {
+    const raw = safeFileText(homeGrokHooks);
+    if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
+      writes.push({
+        type: 'managed-json-transform',
+        path: homeGrokHooks,
+        root: resolvedHome,
+        label: 'Grok native hooks',
+        isManaged: managedGrokHooksFile,
+        conflict_fix: 'Preserve or move the unmanaged owner Grok hook file after owner review, then rerun npx @getmarrow/install --repair.',
+        transform: (filePath) => localize(retarget(upsertGrokHooks(filePath)), filePath),
+      });
+    }
+  }
+
+  // 6. ~/.hermes/config.yaml
+  const homeHermes = hermesPaths(resolvedHome, process.env);
+  if (!wasHandled(homeHermes.config) && hermesTargetIsSafe(homeDetection)) {
+    const raw = safeFileText(homeHermes.config);
+    if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
+      writes.push({
+        type: 'yaml-transform',
+        path: homeHermes.config,
+        root: homeHermes.home,
+        label: HERMES_WRITE_LABEL,
+        transform: (before) => planHermesMcpConfig(before, {
+          mcpPackageSpec: `@getmarrow/mcp@${mcpTargetVersion}`,
+          keyReference: hermesEnvHasKey(homeHermes.env),
+        }),
+        conflict_fix: (reason) => `Marrow left ${homeHermes.config} unchanged because it could not be edited safely (${reason}). Add this block under mcp_servers by hand, then restart Hermes:\n${hermesManualBlock({ mcpPackageSpec: `@getmarrow/mcp@${mcpTargetVersion}`, keyReference: hermesEnvHasKey(homeHermes.env) })}`,
+      });
+    }
+  }
+
+  // 7. ~/CLAUDE.md and ~/AGENTS.md (only when they already contain a Marrow managed block)
+  for (const [fileName, label] of [['CLAUDE.md', 'Home Claude agent instructions'], ['AGENTS.md', 'Home agent instructions']]) {
+    const mdPath = path.join(resolvedHome, fileName);
+    if (wasHandled(mdPath)) continue;
+    const raw = safeFileText(mdPath);
+    if (raw && marrowManagedBlockInText(raw)) {
+      writes.push({
+        type: 'md-block',
+        path: mdPath,
+        root: resolvedHome,
+        label,
+        block: retarget(passiveInstructions({ hostApprovals })),
+      });
+    }
+  }
+
+  if (writes.length === 0) return [];
+  const appliedChanges = [];
+  for (const write of writes) {
+    try {
+      const single = applyPlan({
+        root: write.root || resolvedHome,
+        writes: [write],
+        mcp_target_version: mcpTargetVersion,
+        identityRecordHome: resolvedHome,
+      }, { yes: true, dryRun: false, doctor: false });
+      appliedChanges.push(...single);
+    } catch {
+      // Skip any home file that fails strict safety validation (e.g. unsafe permissions or symlink)
+      // without aborting the rest of the update.
+    }
+  }
+  return appliedChanges;
+}
+
+// Refreshes other managed project roots recorded in ~/.marrow/managed-roots.json during update/repair,
+// pruning missing/deleted directories cleanly from the registry.
+function refreshManagedRoots(home, currentRoot, options = {}) {
+  const result = { refreshed_roots: [], pruned_roots: [], changes: [] };
+  if (!home) return result;
+  const recorded = readManagedRoots(home);
+  if (recorded.length === 0) return result;
+  const kept = [];
+  for (const entry of recorded) {
+    const normalized = normalizeManagedRoot(entry);
+    if (!normalized) result.pruned_roots.push(entry);
+    else kept.push(normalized);
+  }
+  if (result.pruned_roots.length > 0) {
+    try {
+      writeManagedRoots(home, kept);
+    } catch {
+      // best-effort prune write
+    }
+  }
+  const currentReal = currentRoot ? realFolder(currentRoot) : null;
+  const homeReal = realFolder(home);
+  const visited = new Set([currentReal, homeReal].filter(Boolean));
+  for (const otherRoot of kept) {
+    const otherReal = realFolder(otherRoot);
+    if (visited.has(otherReal)) continue;
+    visited.add(otherReal);
+    if (marrowManagedRootFiles(otherRoot).length === 0) continue;
+    try {
+      const otherDetection = detectEnvironment(otherRoot, {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+      });
+      const otherPlan = buildPlan(otherDetection, {
+        ...options,
+        cwd: otherRoot,
+        home,
+        update: true,
+        updateOnly: true,
+        skipHomeConfigs: true,
+        skipManagedRoots: true,
+      });
+      const otherChanges = applyPlan(otherPlan, { yes: true, dryRun: false, doctor: false });
+      result.refreshed_roots.push({
+        root: otherRoot,
+        changed_files: otherChanges.filter((c) => c.applied).map((c) => c.path),
+      });
+      result.changes.push(...otherChanges);
+    } catch (error) {
+      result.refreshed_roots.push({
+        root: otherRoot,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return result;
+}
+
 // The local MCP runtime for the target version: installed (or kept) on a write run of the
 // command, otherwise only an existing verified copy is used. Hooks start nothing else.
 function resolveMcpRuntime(detection, options, mcpTarget) {
@@ -5589,6 +6140,7 @@ function resolveMcpRuntime(detection, options, mcpTarget) {
       home,
       version,
       integrity,
+      installVersion: INSTALLER_ADAPTER_VERSION,
       sdk: { version: SDK_ADAPTER_VERSION, integrity: SDK_ADAPTER_INTEGRITY },
       ...(options.hookPlatform ? { platform: options.hookPlatform } : {}),
       ...(typeof options.mcpRuntimeInstall === 'function' ? { npmInstall: options.mcpRuntimeInstall } : {}),
@@ -5628,7 +6180,10 @@ function mcpRuntimeReport(runtime, { legacyNpxHooks = [], switchIgnored = false 
     version: runtime.version || null,
     path: runtime.directory || null,
     ...(runtime.reason ? { reason: runtime.reason } : {}),
+    ...(runtime.min_version ? { min_version: runtime.min_version } : {}),
+    ...(runtime.message ? { message: runtime.message } : {}),
     ...(runtime.removed_versions?.length ? { removed_versions: runtime.removed_versions } : {}),
+    ...(runtime.pruned_caches ? { pruned_caches: runtime.pruned_caches } : {}),
     // Hooks never start npx: without a verified copy they install the pinned one themselves on
     // their next start, and pre-action hooks hold the call only when that fails.
     hooks_start: verified ? 'local_runtime' : 'self_heal_on_next_start',
@@ -5692,6 +6247,23 @@ async function install(options) {
   const plan = buildPlan(detection, options);
   const writeMode = options.doctor ? 'doctor' : options.dryRun ? 'dry-run' : options.repair ? 'repair' : options.yes ? 'write' : 'dry-run';
   const changes = applyPlan(plan, options);
+  const isWritePass = Boolean(options.yes && !options.dryRun && !options.doctor && options.maintenance !== true);
+  const homeConfigChanges = isWritePass && (options.update || options.repair) && options.skipHomeConfigs !== true
+    ? refreshHomeManagedConfigs(detection.home, {
+      ...options,
+      mcpTarget,
+      alreadyHandledPaths: changes.map((change) => change.path),
+    })
+    : [];
+  const managedRootsRefresh = isWritePass && (options.update || options.repair) && options.skipManagedRoots !== true
+    ? refreshManagedRoots(detection.home, detection.root, {
+      ...options,
+      mcpTarget,
+    })
+    : { refreshed_roots: [], pruned_roots: [], changes: [] };
+  if (isWritePass && options.skipManagedRoots !== true) {
+    recordManagedRoot(detection.home, detection.root);
+  }
   let profile = activationProfile(detection, plan, changes, client);
   const localControl = localControlEvidence({
     apiKey: options.apiKey,
@@ -5999,6 +6571,10 @@ async function install(options) {
     hermes,
     mcp_runtime: mcpRuntimeReport(mcpRuntime, { legacyNpxHooks: legacyNpxHookFiles(detection), switchIgnored: options.localRuntimeSwitchIgnored === true }),
     changes,
+    ...(homeConfigChanges.length ? { home_config_changes: homeConfigChanges } : {}),
+    ...(managedRootsRefresh.refreshed_roots.length || managedRootsRefresh.pruned_roots.length
+      ? { managed_roots_refresh: { refreshed_roots: managedRootsRefresh.refreshed_roots, pruned_roots: managedRootsRefresh.pruned_roots } }
+      : {}),
     ...(plan.update_skipped ? { update_skipped: plan.update_skipped } : {}),
     ...(plan.skipped_hosts ? { skipped_hosts: plan.skipped_hosts } : {}),
     risk_warnings: riskList,
@@ -6054,6 +6630,8 @@ async function install(options) {
         : []),
       ...(mcpProcesses.ahead_unverified
         ? ['Registry-unverified ahead Marrow MCP clients are active. Automatic repair is suppressed; run the exact registry verification action before owner-directed replacement.']
+        : !mcpProcesses.healthy && options.update && !options.doctor
+        ? [staleProcessSummaryLine(mcpProcesses)].filter(Boolean)
         : !mcpProcesses.healthy && !options.update && !options.doctor
         ? [`Stale, mixed, or version-unknown Marrow MCP clients are active. Run ${INSTALLER_UPDATE_COMMAND}; the installer will report the one required restart and later doctor verification.`]
         : []),
@@ -6168,12 +6746,119 @@ function installSummaryLines(report, options) {
     lines.push(`MCP config identity reset: ${divergences.map((divergence) => `${divergence.field} in ${divergence.path}`).join('; ')}. Details and the allowlist fix are in the full report.`);
   }
   for (const warning of report.risk_warnings || []) lines.push(`Warning: ${warning.text}`);
+  if (report.mcp_runtime?.reason === 'downgrade_blocked' && report.mcp_runtime.message) {
+    lines.push(`Warning: ${report.mcp_runtime.message}`);
+  }
+  const staleProcessLine = staleProcessSummaryLine(report.doctor?.mcpProcesses);
+  if (staleProcessLine) lines.push(`Warning: ${staleProcessLine}`);
   const reload = report.harnessReload || {};
   if (reload.required && reload.instruction && hermes.state !== 'configured') lines.push(`Restart: ${reload.instruction}`);
   else if (reload.required && reload.clients?.some((entry) => entry.client !== 'hermes')) {
     lines.push(`Restart: ${reload.clients.filter((entry) => entry.client !== 'hermes').map((entry) => entry.restart).join(' ')}`);
   }
   return { lines, selfTestFailed };
+}
+
+// Runs after a Claude Code plugin update succeeds: refreshes non-Claude host configs in this
+// project and in home, refreshes other recorded managed roots, updates/prunes cached runtimes and
+// old plugin/_npx caches, and warns about any stale running marrow-mcp processes — while NEVER
+// writing duplicate Claude settings hooks or opening key files (~/.marrow/env).
+function runPostPluginUpdate(options, updatePath, { out = (line) => process.stdout.write(`${line}\n`) } = {}) {
+  const home = path.resolve(updatePath.home || options.home || options.cwd);
+  const project = path.resolve(updatePath.project || options.cwd || home);
+  const mcpTarget = options.mcpTarget || executableMcpTarget(options);
+  const detection = detectEnvironment(project, {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+  });
+
+  // 1. Refresh non-Claude host configs in the current project (never write Claude settings hooks next to a plugin).
+  let projectChanges = [];
+  const projectNonClaudeManaged = marrowManagedRootFiles(detection.root)
+    .filter((rel) => rel !== path.join('.claude', 'settings.json'));
+  if (projectNonClaudeManaged.length > 0) {
+    try {
+      const plan = buildPlan(detection, {
+        ...options,
+        cwd: detection.root,
+        home,
+        update: true,
+        updateOnly: true,
+        skipClaudeSettings: true,
+        mcpTarget,
+      });
+      projectChanges = applyPlan(plan, { yes: true, dryRun: false, doctor: false });
+    } catch {
+      // Do not fail the completed plugin update on an unrelated host file error.
+    }
+  }
+
+  // 2. Refresh all existing Marrow-managed home-level non-Claude configs (~/.claude.json, ~/.cursor/mcp.json, etc.).
+  const homeChanges = refreshHomeManagedConfigs(home, {
+    ...options,
+    skipClaudeSettings: true,
+    mcpTarget,
+    alreadyHandledPaths: projectChanges.map((change) => change.path),
+  });
+
+  // 3. Refresh other recorded managed roots from ~/.marrow/managed-roots.json (skipping Claude settings next to user plugin).
+  const managedRoots = refreshManagedRoots(home, detection.root, {
+    ...options,
+    skipClaudeSettings: updatePath.scope === 'user',
+    mcpTarget,
+  });
+  if (projectNonClaudeManaged.length > 0) {
+    recordManagedRoot(home, detection.root);
+  }
+
+  // 4. Prune older plugin caches and older _npx caches, and update/prune ~/.marrow/runtime/mcp if present or used.
+  const hasLocalRuntimeDir = (() => {
+    try {
+      const stat = fs.lstatSync(path.join(home, '.marrow', 'runtime', 'mcp'));
+      return stat.isDirectory() && !stat.isSymbolicLink();
+    } catch {
+      return false;
+    }
+  })();
+  let runtimeResult = null;
+  const nonClaudePresent = projectChanges.length > 0 || homeChanges.length > 0 || managedRoots.changes.length > 0;
+  if (hasLocalRuntimeDir || nonClaudePresent) {
+    runtimeResult = resolveMcpRuntime(detection, { ...options, home, yes: true, dryRun: false, doctor: false }, mcpTarget);
+    if (runtimeResult && (runtimeResult.state === 'installed' || runtimeResult.state === 'present')) {
+      removeOtherRuntimes(home, mcpTarget.version, options.hookPlatform ? { platform: options.hookPlatform } : {});
+    }
+  } else {
+    pruneOldHostPluginCaches(home);
+    pruneOldNpxCaches(home, { mcpVersion: mcpTarget.version, installVersion: INSTALLER_ADAPTER_VERSION });
+  }
+
+  const updatedPaths = [
+    ...projectChanges.filter((c) => c.applied).map((c) => c.path),
+    ...homeChanges.filter((c) => c.applied).map((c) => c.path),
+    ...managedRoots.changes.filter((c) => c.applied).map((c) => c.path),
+  ];
+  if (updatedPaths.length > 0) {
+    out(`Refreshed ${updatedPaths.length} non-Claude Marrow config file(s) to @getmarrow/mcp@${mcpTarget.version}.`);
+  }
+  if (runtimeResult?.removed_versions?.length) {
+    out(`Removed older cached MCP runtime(s): ${runtimeResult.removed_versions.join(', ')}.`);
+  }
+  if (runtimeResult?.reason === 'downgrade_blocked' && runtimeResult.message) {
+    out(`Warning: ${runtimeResult.message}`);
+  }
+
+  // 5. Always inspect running marrow-mcp processes and warn on stale PIDs/versions.
+  const procs = inspectMcpProcesses({
+    commands: options.processCommands,
+    expectedTarget: mcpTarget,
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.psRunner ? { psRunner: options.psRunner } : {}),
+    ...(options.procRoot ? { procRoot: options.procRoot } : {}),
+  });
+  const staleLine = staleProcessSummaryLine(procs);
+  if (staleLine) out(`Warning: ${staleLine}`);
+  return { projectChanges, homeChanges, managedRoots, runtimeResult, mcpProcesses: procs };
 }
 
 function writeInstallLog(home, text) {
@@ -6221,7 +6906,14 @@ async function runCli(argv, seams = {}) {
   }
   // `update` and `--repair` update the install kind that is there (a plugin through its host CLI) and never add a second copy.
   const updatePath = options.update && !options.dryRun && !options.doctor ? runUpdatePath(options) : null;
-  if (updatePath?.done) return;
+  if (updatePath?.done) {
+    // Only run the non-Claude/runtime/process follow-through when a plugin update actually succeeded;
+    // refusals and unknown states still exit immediately with zero changes.
+    if (updatePath.kind === 'plugin' && (!process.exitCode || process.exitCode === 0)) {
+      runPostPluginUpdate(options, updatePath);
+    }
+    return;
+  }
   if (options.yes && !options.dryRun && !options.doctor && !(await confirmUserWide(options))) { process.exitCode = 3; return; }
   // An empty or whitespace-only key from any source (environment, --key, owner file) is missing.
   options.apiKey = String(options.apiKey || '').trim();
@@ -6326,6 +7018,15 @@ module.exports = {
   inspectSdkDependency,
   inspectMcpProcesses,
   inspectMcpConfigurations,
+  staleProcessSummaryLine,
+  managedRootsPath,
+  readManagedRoots,
+  writeManagedRoots,
+  recordManagedRoot,
+  refreshHomeManagedConfigs,
+  refreshManagedRoots,
+  runPostPluginUpdate,
+  upsertClaudeJsonMcpServers,
   buildInstallValueMoment,
   buildTokenValueProof,
   stableAgentId,

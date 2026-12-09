@@ -438,7 +438,7 @@ test('a new pin (update) gets its own runtime and older versions are removed', a
     fs.mkdirSync(leftover);
     fs.utimesSync(leftover, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
     await install(installOptions(root, home));
-    assert.deepEqual(fs.readdirSync(path.join(home, '.marrow', 'runtime', 'mcp')), [PIN]);
+    assert.deepEqual(fs.readdirSync(path.join(home, '.marrow', 'runtime', 'mcp')).sort(), ['.min-version', PIN].sort());
 
     // A registry-verified newer MCP: its runtime replaces the pinned one, and hooks follow it.
     const registryIntegrity = fakeIntegrity(`registry-${AHEAD}`);
@@ -454,7 +454,7 @@ test('a new pin (update) gets its own runtime and older versions are removed', a
     }));
     assert.equal(updated.mcp_runtime.state, 'installed');
     assert.deepEqual(updated.mcp_runtime.removed_versions, [PIN]);
-    assert.deepEqual(fs.readdirSync(path.join(home, '.marrow', 'runtime', 'mcp')), [AHEAD]);
+    assert.deepEqual(fs.readdirSync(path.join(home, '.marrow', 'runtime', 'mcp')).sort(), ['.min-version', AHEAD].sort());
     const claude = fs.readFileSync(hookFiles(root, home).claude, 'utf8');
     assert.ok(claude.includes(`/.marrow/runtime/mcp/${AHEAD}/node`));
     assert.equal(claude.includes(`/.marrow/runtime/mcp/${PIN}/`), false);
@@ -1175,7 +1175,7 @@ test('a hook\'s self-heal never removes another version\'s runtime (another proj
     assert.equal(healed.state, 'installed');
     assert.deepEqual(healed.removed_versions, []);
     assert.ok(verifyMcpRuntime(home, AHEAD, fakeIntegrity('ahead')), 'the other version is kept');
-    assert.deepEqual(fs.readdirSync(path.join(home, '.marrow', 'runtime', 'mcp')).sort(), [PIN, AHEAD].sort());
+    assert.deepEqual(fs.readdirSync(path.join(home, '.marrow', 'runtime', 'mcp')).sort(), ['.min-version', PIN, AHEAD].sort());
     // No integrity, no trust: verify needs the expected integrity, and a loader that carries none
     // (an unknown version) holds even when a copy is present.
     assert.equal(verifyMcpRuntime(home, AHEAD, null), null);
@@ -1199,10 +1199,14 @@ test('a hook\'s self-heal never removes another version\'s runtime (another proj
     fs.mkdirSync(path.join(home, '.marrow', 'runtime', 'mcp', `.heal-${PIN}.lock`));
     assert.equal(runtimeCore.heal(runtimeConfig(PIN, { sdk: null }), home, { npmInstall: fakeNpmInstall() }).state, 'busy');
     assert.equal(fs.existsSync(runtimeDir(home, PIN)), false);
-    // The installer's own install prunes other versions, as before.
+    // The forward-only .min-version floor prevents downgrading back to PIN once AHEAD is installed,
+    // while keeping AHEAD prunes any older version when ensuring AHEAD again.
     fs.rmSync(path.join(home, '.marrow', 'runtime', 'mcp', `.heal-${PIN}.lock`), { recursive: true });
-    assert.deepEqual(ensureMcpRuntime({ home, version: PIN, integrity: PINS.MCP_ADAPTER_INTEGRITY, npmInstall: fakeNpmInstall() }).removed_versions, [AHEAD]);
+    assert.equal(ensureMcpRuntime({ home, version: PIN, integrity: PINS.MCP_ADAPTER_INTEGRITY, npmInstall: fakeNpmInstall() }).reason, 'downgrade_blocked');
+    assert.equal(runtimeCore.heal(runtimeConfig(PIN, { sdk: null }), home, { npmInstall: fakeNpmInstall() }).state, 'installed');
+    assert.deepEqual(ensureMcpRuntime({ home, version: AHEAD, integrity: fakeIntegrity('ahead'), npmInstall: fakeNpmInstall({ integrity: fakeIntegrity('ahead') }) }).removed_versions, [PIN]);
     // A failed heal records why (no path, no key), and a later success clears it.
+    fs.rmSync(runtimeDir(home, AHEAD), { recursive: true, force: true });
     const failed = runtimeCore.heal(runtimeConfig(AHEAD, { integrity: fakeIntegrity('ahead'), sdk: null }), home, { npmInstall: () => false });
     assert.equal(failed.reason, 'npm_install_failed');
     const { mark, tried } = runtimeCore.healPaths(home, AHEAD, process.env.PWD || process.cwd());
