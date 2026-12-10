@@ -12,7 +12,7 @@ When AI agents can deploy, publish, merge or change production data, Marrow sits
 
 ## What it is
 
-`@getmarrow/install` is the default way to get Marrow working on your machine. It detects supported agents and projects, writes the configuration they need, runs a harmless self-test against your account, and prints a short summary that names the host to restart. After that, Marrow applies your policy before consequential actions and records a receipt of the outcome.
+`@getmarrow/install` is the default way to get Marrow working on your machine. It auto-detects and configures supported agents and projects — **Claude Code, Codex, Cursor, Composer, Cline, Windsurf, Gemini CLI, Grok, Antigravity CLI (`agy`), Hermes, OpenClaw, Pi, VS Code / GitHub Copilot, OpenCode, Roo Code, Kilo Code, Zed, and Continue.dev** — runs a harmless self-test against your account, and prints a short summary that names the host to restart. After that, Marrow applies your policy before consequential actions and records a receipt of the outcome.
 
 ## Install
 
@@ -26,6 +26,8 @@ ${EDITOR:-nano} ~/.marrow/env          # one line: MARROW_API_KEY=<your_key>
 chmod 600 ~/.marrow/env
 npx -y @getmarrow/install@latest activate
 ```
+
+On Windows (PowerShell), save `MARROW_API_KEY=<your_key>` in `%USERPROFILE%\.marrow\env` (or load `$env:MARROW_API_KEY` from your secret manager) and run `npx -y @getmarrow/install@latest activate` — no WSL or bash required.
 
 The bare command `npx -y @getmarrow/install@latest` does the same thing: with no subcommand it also detects, writes the configuration, and runs the self-test. To preview without writing, run `npx -y @getmarrow/install@latest --dry-run`.
 
@@ -49,7 +51,7 @@ npx -y @getmarrow/install@latest doctor --self-test
 
 - Node.js 18 or later
 - An agent key in `~/.marrow/env` (or `MARROW_API_KEY` in the environment) for plan-based checks, approvals, and proof. The installer ignores `~/.marrow/env` unless only you can read it (`chmod 700 ~/.marrow && chmod 600 ~/.marrow/env`).
-- Native Windows is not supported yet. Use WSL.
+- **macOS, Linux, and native Windows** (`@getmarrow/install@0.1.88+` writes native PowerShell `.ps1` and digest-verified Node hooks on Windows with zero WSL/bash required).
 - Cursor support is being fixed and does not work reliably yet. See [Start here](https://getmarrow.ai/docs/#start-here).
 
 ## Documentation
@@ -66,7 +68,7 @@ The docs at [getmarrow.ai/docs](https://getmarrow.ai/docs/) are the source of tr
 - [Govern TUI](https://getmarrow.ai/docs/#govern-tui) and [Fleet Operator TUI](https://getmarrow.ai/docs/#fleet-operator-tui)
 - [Trust and data boundaries](https://getmarrow.ai/docs/#trust-boundaries), [Trust Center](https://getmarrow.ai/trust/), and [Security](https://getmarrow.ai/security)
 - [Changelog](https://getmarrow.ai/docs/#changelog) and [Pricing](https://getmarrow.ai/pricing)
-- [Marrow for Claude Code](https://getmarrow.ai/marrow-for-claude-code) and [MCP setup](https://getmarrow.ai/docs/#quickstart-mcp)
+- [Marrow for Claude Code](https://getmarrow.ai/marrow-for-claude-code), [MCP setup](https://getmarrow.ai/docs/#quickstart-mcp), [Hosted Remote MCP](https://getmarrow.ai/docs/#hosted-mcp) (Claude Web/Desktop, ChatGPT, n8n, Zapier), and [Proof Verifier](https://getmarrow.ai/verify/) (zero-login Ed25519 audit verification)
 
 Related packages: [@getmarrow/sdk](https://www.npmjs.com/package/@getmarrow/sdk) and [@getmarrow/mcp](https://www.npmjs.com/package/@getmarrow/mcp).
 

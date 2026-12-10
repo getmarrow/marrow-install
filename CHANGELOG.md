@@ -2,6 +2,13 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.89
+
+v0.1.89. The MCP pin: v0.1.89 installs MCP `3.9.123` (source `847a876889b112959a53c9d30ad9cffc29a20e17`, packed integrity `sha512-Xejfu45ZuoAP6jBrhiejEW2OOYV5PZPcN1+eTktQ+CnBp0/Eo3qRAbnnxgwSKzvvj72FGLdrvzM2VXllJtchmw==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
+
+- **MCP 3.9.123, SDK 3.8.1 unchanged.** Pins `@getmarrow/mcp@3.9.123` with native Antigravity CLI (`agy`) `PreToolUse` / `PostToolUse` / `Stop` / `PreInvocation` camelCase stdin normalization and strict protojson responses.
+- **README parity.** Documents native Windows PowerShell (`.ps1`) + digest-verified Node hook support (zero WSL/bash required), all 18 auto-configured harnesses, Hosted Remote MCP docs, and `/verify/`.
+
 ## v0.1.88
 
 v0.1.88. The MCP pin: v0.1.88 installs MCP `3.9.122` (source `7d4ca08b5611e2f38a04fade0b53f4172206d7cc`, packed integrity `sha512-siMQrpV3T2CoKudocWhIjLfJOujQjDnuzjt+699M6nGYKAxzJGRQUsGIFX5HHX26r61nGkMSiaA5OzlWhwHwJg==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
