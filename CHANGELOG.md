@@ -2,6 +2,14 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.88
+
+v0.1.88. The MCP pin: v0.1.88 installs MCP `3.9.122` (source `7d4ca08b5611e2f38a04fade0b53f4172206d7cc`, packed integrity `sha512-siMQrpV3T2CoKudocWhIjLfJOujQjDnuzjt+699M6nGYKAxzJGRQUsGIFX5HHX26r61nGkMSiaA5OzlWhwHwJg==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
+
+- **MCP 3.9.122, SDK 3.8.1 unchanged.** Adapter pins are unchanged from v0.1.87.
+- **First-class auto-detect & configuration across all major harnesses.** Added atomic MCP configuration, `doctor`, `update`, and `uninstall` support for Hermes (including initializing a minimal `0600` `config.yaml` when `$HERMES_HOME` exists without one), OpenClaw (`openclaw.json` strictly contained to project root or home), Pi (`mcp.json`), VS Code / GitHub Copilot (workspace-only `.vscode/mcp.json` using the `"servers"` schema + `.github/copilot-instructions.md`), OpenCode (`"mcp"` schema), Roo Code (`.roo/mcp.json` + `.roorules`), Kilo Code (`.kilocode/mcp.json` + `.kilocoderules`), Zed (`"context_servers"` with JSONC comment safety and fail-closed refusal on unparseable files), and Continue.dev (drop-in `mcpServers/marrow.yaml`). MCP-only hosts accurately report `capability_level: 'mcp'` without over-claiming native hooks.
+- **Native Windows PowerShell & digest-verified Node hook parity (zero bash/WSL dependency).** Cline now emits native `.clinerules/hooks/{PreToolUse,PostToolUse,TaskCancel}.ps1` PowerShell hooks invoking Node via `-e` with SHA-256 launcher verification, bounded timeouts, and fail-closed cancel JSON. Claude Code, Codex, Cursor, Windsurf, Gemini CLI, Antigravity CLI, and Grok now use short (`<2048`-char) digest-verified Windows launcher commands and pure-Node `.cjs` shims in `~/.marrow/runtime/launcher/` with fail-closed `exit 2` pre-action enforcement, strict pinned-digest verification in `delocalizeHookCommand()`, NTFS-safe non-symlink validation for Grok on `win32`, and full `doctor`/`uninstall` round-trip support.
+
 ## v0.1.87
 
 v0.1.87. The MCP pin: v0.1.87 installs MCP `3.9.122` (source `7d4ca08b5611e2f38a04fade0b53f4172206d7cc`, packed integrity `sha512-siMQrpV3T2CoKudocWhIjLfJOujQjDnuzjt+699M6nGYKAxzJGRQUsGIFX5HHX26r61nGkMSiaA5OzlWhwHwJg==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
