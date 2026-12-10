@@ -1166,7 +1166,10 @@ test('first install runs the self-test and prints one summary line with the full
     const log = fs.readFileSync(logPath, 'utf8');
     assert.match(log, /Marrow passive installer/);
     assert.match(log, /decision_id: dec_summary/);
-    assert.ok(lines.length <= 4, result.stdout);
+    // A host running an older marrow-mcp process in /proc legitimately adds one stale-process warning line.
+    const nonStaleWarningLines = lines.filter((line) => !line.startsWith('Warning: Stale running marrow-mcp process(es) still active: '));
+    assert.ok(lines.length - nonStaleWarningLines.length <= 1, result.stdout);
+    assert.ok(nonStaleWarningLines.length <= 4, result.stdout);
     assert.doesNotMatch(`${result.stdout}${result.stderr}${log}`, new RegExp(key));
     // Day one: the key from this terminal is stored owner-only for Claude Code opened elsewhere.
     const envFile = path.join(home, '.marrow', 'env');

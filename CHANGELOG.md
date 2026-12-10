@@ -2,6 +2,14 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.87
+
+v0.1.87. The MCP pin: v0.1.87 installs MCP `3.9.122` (source `7d4ca08b5611e2f38a04fade0b53f4172206d7cc`, packed integrity `sha512-siMQrpV3T2CoKudocWhIjLfJOujQjDnuzjt+699M6nGYKAxzJGRQUsGIFX5HHX26r61nGkMSiaA5OzlWhwHwJg==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
+
+- **MCP 3.9.122, SDK 3.8.1 unchanged.** The hooks this installer writes come from `@getmarrow/mcp` 3.9.122, which uses `@getmarrow/sdk` 3.8.1. What changed in the MCP is in the 3.9.122 entry of the [MCP CHANGELOG](https://github.com/getmarrow/marrow-mcp/blob/master/CHANGELOG.md).
+- **Zero-rollback update and complete old-version removal.** `update` now prunes stale local runtime versions after installing the pinned MCP version, enforces a unified `.min-version` floor so older versions cannot roll back a newer runtime, and surfaces cross-platform stale process warnings when an old runtime is still running.
+- **Managed roots and user-level config refresh.** `update` refreshes all recorded managed project roots (with hardened root containment and `CLAUDE.md`-only update filtering) alongside all user-level host configs, relaxes the update-path JSON check safely, and auto-detects harnesses on `activate`.
+
 ## v0.1.86
 
 v0.1.86. The MCP pin: v0.1.86 installs MCP `3.9.121` (source `450630610bc2f5ab7a45d6f360a1870492468590`, packed integrity `sha512-mrVk6FfF/uVN9iMoNKEeOm3zV9ugzC32Lwsq3fnRxcC3728ZTMj/1ODSHp99LI2IFqWjlg9p4TFGPGqmWGdoDw==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
