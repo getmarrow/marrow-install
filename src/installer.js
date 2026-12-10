@@ -65,6 +65,7 @@ const {
   runtimeConfig,
   verifyMcpRuntime,
   windowsLauncherText,
+  windowsStubSource,
   writeMinRuntimeVersion,
   writeWindowsLauncher,
   writeWindowsShim,
@@ -1603,7 +1604,9 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
   const openclawHome = String(env.OPENCLAW_HOME || '').trim()
     ? path.resolve(String(env.OPENCLAW_HOME).trim())
     : path.join(home, '.openclaw');
-  const openclawProjectJson = findUp(root, ['openclaw.json'], 4);
+  const openclawProjectJson = !rootIsHome && exists(path.join(root, 'openclaw.json'))
+    ? path.join(root, 'openclaw.json')
+    : null;
   const piProject = !rootIsHome && exists(path.join(root, '.pi'));
   const opencodeProject = !rootIsHome && exists(path.join(root, 'opencode.json'));
   const zedProject = !rootIsHome && exists(path.join(root, '.zed'));
@@ -2922,16 +2925,16 @@ function clineHookContract(detection, options = {}) {
       : MCP_ADAPTER_VERSION;
     const cfg = runtimeConfig(version, options.mcpIntegrity ? { integrity: options.mcpIntegrity } : {});
     const digest = launcherDigest(windowsLauncherText(cfg));
+    const stubSource = windowsStubSource(digest);
     const nodePath = options.windowsNodePath || detection?.windowsNodePath || resolveWindowsNodePath();
-    const winLauncher = launcherPath(detection?.home || os.homedir(), digest);
     const preContent = nodePath
-      ? clineWindowsPreToolUseScript({ version, nodePath, launcherPath: winLauncher, digest })
+      ? clineWindowsPreToolUseScript({ version, nodePath, digest, stubSource })
       : '';
     const postContent = nodePath
-      ? clineWindowsTelemetryScript({ version, sub: 'cline-hook', nodePath, launcherPath: winLauncher, digest })
+      ? clineWindowsTelemetryScript({ version, sub: 'cline-hook', nodePath, digest, stubSource })
       : '';
     const cancelContent = nodePath
-      ? clineWindowsTelemetryScript({ version, sub: 'cline-session-hook', nodePath, launcherPath: winLauncher, digest })
+      ? clineWindowsTelemetryScript({ version, sub: 'cline-session-hook', nodePath, digest, stubSource })
       : '';
     return [
       {
@@ -4423,11 +4426,17 @@ function buildPlan(detection, options) {
     if (detection.openclaw && detection.paths.openclawJson) {
       const openclawInRoot = isWithin(detection.root, detection.paths.openclawJson);
       const openclawInHome = isWithin(detection.home, detection.paths.openclawJson);
+      const openclawInCustomHome = !openclawInRoot && !openclawInHome
+        && detection.paths.openclawHome
+        && exists(detection.paths.openclawHome)
+        && isWithin(detection.paths.openclawHome, detection.paths.openclawJson);
       const openclawRoot = openclawInRoot
         ? detection.root
         : openclawInHome
           ? detection.home
-          : (detection.paths.openclawHome && exists(detection.paths.openclawHome) ? detection.paths.openclawHome : null);
+          : openclawInCustomHome
+            ? detection.paths.openclawHome
+            : null;
       if (openclawRoot && (openclawInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true))) {
         writes.push(mcpConfigWrite(detection.paths.openclawJson, 'OpenClaw MCP server config', {
           root: openclawRoot,
@@ -5106,8 +5115,7 @@ function sameMarrowFile(actual, candidates) {
     .replace(/@getmarrow\/mcp@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, '@getmarrow/mcp@<pinned>')
     .replace(/\/\.marrow\/runtime\/mcp\/\d+\.\d+\.\d+\//g, '/.marrow/runtime/mcp/<pinned>/')
     .replace(/^\$node = '[^']*'$/gm, "$node = '<node>'")
-    .replace(/^\$launcher = '[^']*'$/gm, "$launcher = '<launcher>'")
-    .replace(/^\$expectedHash = '[0-9a-f]{64}'$/gm, "$expectedHash = '<digest>'");
+    .replace(/^\$stub = '.*'$/gm, "$stub = '<stub>'");
   const normalized = normalize(actual);
   return candidates.some((candidate) => normalize(candidate) === normalized);
 }
@@ -5316,7 +5324,9 @@ async function uninstall(options = {}) {
         try {
           // Marrow's hook commands in their canonical form, whether they start through npx or
           // the local runtime, so both are recognized and removed.
-          parsed = before.trim() ? mapHookCommands(JSON.parse(before), delocalizeHookCommand) : {};
+          parsed = before.trim()
+            ? mapHookCommands(JSON.parse(before), (command) => delocalizeHookCommand(command, { allowAnyDigestForUninstall: true }))
+            : {};
         } catch {
           changes.push({ ...change, action: 'skipped', reason: 'invalid JSON' });
           continue;

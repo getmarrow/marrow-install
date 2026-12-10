@@ -905,9 +905,9 @@ function commandConfig(loaders, options = {}) {
 // The canonical (npx) form of a hook command; any other command is returned unchanged. Only a
 // command that the current writer would produce again exactly (or an earlier writer's local
 // form) maps back, so an edited command never reads as Marrow's own.
-function delocalizeHookCommand(command) {
+function delocalizeHookCommand(command, options = {}) {
   if (typeof command !== 'string') return command;
-  const shortWin = delocalizeWindowsShortCommand(command);
+  const shortWin = delocalizeWindowsShortCommand(command, options);
   if (shortWin !== null) return shortWin;
   const legacyPlain = command.match(LEGACY_PLAIN_RE);
   if (legacyPlain && legacyPlain[1] === legacyPlain[2]) return canonicalEntrypoint(legacyPlain[2], legacyPlain[3]);
@@ -980,7 +980,7 @@ function localizeHookCommand(command, version, { platform = process.platform, in
       const { digest } = windowsShimDigest(shim.kind, cfg, shim.sub);
       local = windowsShimCommand(version, shim.sub, shim.kind, { form, nodePath, digest });
     }
-    return mapsBack(local, command) ? local : command;
+    return mapsBack(local, command, cfg) ? local : command;
   }
   if (plain) {
     if (plain[1] !== version) return command;
@@ -1009,8 +1009,8 @@ function localizeHookCommand(command, version, { platform = process.platform, in
   return mapsBack(local, command) ? local : command;
 }
 
-function mapsBack(local, command) {
-  const shortWin = delocalizeWindowsShortCommand(local);
+function mapsBack(local, command, cfg = null) {
+  const shortWin = delocalizeWindowsShortCommand(local, cfg ? { expectedConfig: cfg } : {});
   if (shortWin !== null) return shortWin === command;
   // delocalize re-checks guard forms through localize; compare without recursing forever.
   if (local.match(PLAIN_RE) || local.match(WINDOWS_PLAIN_RE) || local.startsWith('/bin/sh -c \'')) return delocalizeHookCommand(local) === command;
@@ -1275,7 +1275,7 @@ function resolveWindowsNodePath({ execPath, windowsNodePath } = {}) {
 
 const WIN_SHORT_COMMAND_RE = /^(?:try \{ & |& )?"([^"]+)" -e "([^"]+)" -- --package=@getmarrow\/mcp@(\d+\.\d+\.\d+) marrow-mcp ([a-z][a-z-]{0,63})(?: --marrow-shim=([a-z0-9-]+))?(?: \|\| exit 2|; \$c = \$LASTEXITCODE \} catch \{ \$c = 99 \}; if \(\$c -eq 0\) \{ exit 0 \} else \{ exit 2 \})?$/;
 
-function delocalizeWindowsShortCommand(command) {
+function delocalizeWindowsShortCommand(command, options = {}) {
   if (typeof command !== 'string' || !command.includes('marrow-mcp')) return null;
   const match = command.match(WIN_SHORT_COMMAND_RE);
   if (!match) return null;
@@ -1292,6 +1292,21 @@ function delocalizeWindowsShortCommand(command) {
     if (rebuilt !== command) return null;
   } catch {
     return null;
+  }
+  if (options.allowAnyDigestForUninstall !== true) {
+    let cfg = null;
+    if (options.expectedConfig && typeof options.expectedConfig === 'object') {
+      if (options.expectedConfig.version !== version) return null;
+      cfg = options.expectedConfig;
+    } else if (version === PINS.MCP_ADAPTER_VERSION) {
+      cfg = runtimeConfig(version);
+    }
+    if (cfg) {
+      const expectedDigest = shimKind
+        ? windowsShimDigest(shimKind, cfg, sub).digest
+        : launcherDigest(windowsLauncherText(cfg));
+      if (digest !== expectedDigest) return null;
+    }
   }
   if (shimKind) return canonicalShimCommand(shimKind, version, sub);
   return canonicalEntrypoint(version, sub);

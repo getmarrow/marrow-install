@@ -37,6 +37,8 @@ const {
   CLINE_FAIL_CLOSED_JSON,
   SHIM_KINDS,
   canonicalShimCommand,
+  clineWindowsPreToolUseScript,
+  clineWindowsTelemetryScript,
   windowsShimSource,
 } = require('../src/windows-shims');
 const {
@@ -165,11 +167,42 @@ test('Gap 4 — Cline Windows .ps1 hooks: emitted with SHA-256 verification, fai
       fs.chmodSync(file, 0o600);
     }
     const preText = fs.readFileSync(prePath, 'utf8');
-    assert.match(preText, /Get-FileHash -LiteralPath \$launcher -Algorithm SHA256/);
-    assert.match(preText, /FileAttributes\]::ReparsePoint/);
+    const postText = fs.readFileSync(postPath, 'utf8');
+    const cancelText = fs.readFileSync(cancelPath, 'utf8');
+    assert.match(preText, /\$stub = '/, 'PreToolUse.ps1 embeds verified stub source');
+    assert.match(preText, /\$psi\.Arguments = "-e `"\$stub`" -- --package=@getmarrow\/mcp@\d+\.\d+\.\d+ marrow-mcp cline-pre-action-hook"/);
+    assert.match(preText, /ReadToEndAsync\(\)/, 'PreToolUse.ps1 drains stdout asynchronously');
+    assert.match(preText, /WaitForExit\(30000\)/, 'PreToolUse.ps1 bounds wait time');
+    assert.doesNotMatch(preText, /RedirectStandardError\s*=\s*\$true/, 'PreToolUse.ps1 never redirects unread stderr');
+    assert.doesNotMatch(postText, /RedirectStandardOutput|RedirectStandardError/, 'PostToolUse.ps1 never redirects unread pipes');
+    assert.match(postText, /WaitForExit\(10000\)/, 'PostToolUse.ps1 bounds wait time');
+    assert.doesNotMatch(cancelText, /RedirectStandardOutput|RedirectStandardError/, 'TaskCancel.ps1 never redirects unread pipes');
     assert.ok(preText.includes(CLINE_FAIL_CLOSED_JSON), 'contains fail-closed JSON');
-    assert.match(preText, /cline-pre-action-hook/);
     assert.doesNotMatch(preText, /^#!\/bin\/sh/);
+
+    // Verify exact process.argv.slice(1) layout of the -e stub invocation (Barvis Finding 1)
+    const cfg = runtimeConfig(PIN);
+    const digest = launcherDigest(windowsLauncherText(cfg));
+    const stub = windowsStubSource(digest);
+    const argvCheck = spawnSync(process.execPath, [
+      '-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))',
+      '--', `--package=@getmarrow/mcp@${PIN}`, 'marrow-mcp', 'cline-pre-action-hook',
+    ], { encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(argvCheck.stdout), [`--package=@getmarrow/mcp@${PIN}`, 'marrow-mcp', 'cline-pre-action-hook']);
+
+    // Verify unsafe nodePath values (trailing backslash, relative, UNC, metacharacters) are rejected
+    for (const badNode of [
+      'C:\\Program Files\\nodejs\\node.exe\\',
+      '.\\node.exe',
+      'node.exe',
+      '\\\\server\\share\\node.exe',
+      '\\\\?\\C:\\nodejs\\node.exe',
+      'C:\\a\\..\\b\\node.exe',
+      'C:\\a&b\\node.exe',
+    ]) {
+      assert.throws(() => clineWindowsPreToolUseScript({ version: PIN, nodePath: badNode, digest, stubSource: stub }), /safe absolute Windows path/, badNode);
+      assert.throws(() => clineWindowsTelemetryScript({ version: PIN, sub: 'cline-hook', nodePath: badNode, digest, stubSource: stub }), /safe absolute Windows path/, badNode);
+    }
 
     // exactExecutableFile passes on win32 without POSIX +x and rejects tampered or symlinked files
     assert.equal(exactExecutableFile(prePath, preText, { platform: 'win32' }), true);
@@ -409,6 +442,41 @@ test('Gap 4 — Fail-closed skip when node.exe path is unsafe on win32 (UNC / sh
       assert.ok(plan.skipped_hosts.some((e) => e.host === 'Antigravity CLI' && e.reason === WINDOWS_HOOK_SKIP_REASON), badNode);
       assert.ok(plan.skipped_hosts.some((e) => e.host === 'Grok' && e.reason === GROK_WINDOWS_SKIP_REASON), badNode);
     }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('Gap 4 — Barvis Finding 2: forged 64-hex digests at pinned MCP version are rejected by delocalizeHookCommand and activationProfile', POSIX_ONLY, () => {
+  const fx = makeAllHostsProject();
+  const nodePath = 'C:\\Program Files\\nodejs\\node.exe';
+  const forgedDigest = '0'.repeat(64);
+  try {
+    const forgedPlain = windowsHookCommand(PIN, 'claude-pre-action-hook', { form: 'cmd', nodePath, digest: forgedDigest });
+    const forgedShim = windowsShimCommand(PIN, 'windsurf-pre-action-hook', 'windsurf-pre', { form: 'cmd', nodePath, digest: forgedDigest });
+
+    // Strict mode (default) rejects forged digests at PIN
+    assert.equal(delocalizeHookCommand(forgedPlain), forgedPlain, 'forged plain digest rejected');
+    assert.equal(delocalizeHookCommand(forgedShim), forgedShim, 'forged shim digest rejected');
+
+    // Uninstall opt-in still recognizes them for cleanup
+    assert.equal(
+      delocalizeHookCommand(forgedPlain, { allowAnyDigestForUninstall: true }),
+      `npx -y --package=@getmarrow/mcp@${PIN} marrow-mcp claude-pre-action-hook`,
+    );
+
+    // Plant forged digest in .claude/settings.json -> parseJsonObject / activationProfile must NOT count pre_action!
+    const det = detectEnvironment(fx.root, fx.env, { platform: 'win32' });
+    const plan = buildPlan(det, { mode: 'mcp' });
+    applyPlan(plan, WRITE);
+    const settingsPath = path.join(fx.root, '.claude', 'settings.json');
+    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    settings.hooks.PreToolUse[0].hooks[0].command = forgedPlain;
+    fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+
+    const profile = activationProfile(det, plan, [], 'claude-code');
+    assert.equal(profile.complete, false, 'forged digest must not satisfy complete');
+    assert.equal(profile.observed_hooks.includes('pre_action'), false, 'forged pre_action must not be observed');
   } finally {
     fx.cleanup();
   }

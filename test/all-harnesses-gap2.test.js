@@ -140,6 +140,46 @@ test('Gap 2 — OpenClaw: detects ~/.openclaw, project openclaw.json, PATH, and 
   }
 });
 
+test('Gap 2 — Barvis Finding 3: OpenClaw project detection never walks up to modify openclaw.json in a parent directory above root', async () => {
+  const parentDir = tempDir('marrow-gap2-openclaw-parent-');
+  const subProject = path.join(parentDir, 'child-project');
+  const home = deadRegistryHome(tempDir('marrow-gap2-openclaw-home-'));
+  try {
+    fs.mkdirSync(subProject, { recursive: true });
+    fs.writeFileSync(path.join(subProject, 'package.json'), '{}\n');
+    const parentCfg = path.join(parentDir, 'openclaw.json');
+    const original = `${JSON.stringify({ gateway: { port: 18789 } }, null, 2)}\n`;
+    fs.writeFileSync(parentCfg, original);
+
+    const det = detectEnvironment(subProject, { HOME: home, USERPROFILE: home, PATH: process.env.PATH });
+    assert.equal(det.openclawProject, false, 'parent openclaw.json must not be detected as project config');
+    assert.equal(det.openclaw, false);
+    assert.notEqual(det.paths.openclawJson, parentCfg);
+
+    await install({
+      cwd: subProject,
+      home,
+      mode: 'mcp',
+      yes: true,
+      dryRun: false,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      controller: false,
+      apiKey: '',
+      baseUrl: 'https://api.getmarrow.ai',
+      agentId: '',
+      mcpLocalRuntime: true,
+      mcpRuntimeInstall: () => false,
+      mcpRuntimeProgress: () => {},
+      processCommands: [],
+    });
+    assert.equal(fs.readFileSync(parentCfg, 'utf8'), original, 'parent openclaw.json left untouched byte-for-byte');
+  } finally {
+    fs.rmSync(parentDir, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('Gap 2 — Pi: detects ~/.pi/agent, <root>/.pi, and PATH; writes mcp.json + AGENTS.md and uninstalls cleanly', async () => {
   const fx = makeFixture();
   const binDir = tempDir('marrow-gap2-pi-bin-');

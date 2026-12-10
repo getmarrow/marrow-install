@@ -347,7 +347,9 @@ test('A16 findUp is unchanged without a stop: it climbs through a home folder, d
   assert.equal(findUp(sub, ['openclaw.json'], 4), path.join(w.home, 'openclaw.json'));
   assert.equal(findUp(deep(w.home, 5), ['openclaw.json'], 4), null);
   assert.equal(findUp(sub, ['nothing', 'openclaw.json']), path.join(w.home, 'openclaw.json'));
-  assert.equal(detectEnvironment(sub, { HOME: w.home }).paths.openclawJson, path.join(w.home, 'openclaw.json'));
+  // Gap 2 / Barvis F3: detectEnvironment keeps project openclaw.json scoped to root (never climbs above root into parent/home).
+  assert.equal(detectEnvironment(sub, { HOME: w.home }).paths.openclawJson, path.join(w.home, '.openclaw', 'openclaw.json'));
+  assert.equal(detectEnvironment(sub, { HOME: w.home }).openclawProject, false);
   mark(w.home, '.git');
   assert.equal(findUp(sub, ['.git'], 64), path.join(w.home, '.git'));
   assert.equal(findUp(deep(w.home, 9), ['.git']), null);

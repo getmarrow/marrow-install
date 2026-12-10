@@ -29,6 +29,20 @@ const SHIM_KINDS = Object.freeze([
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 const SUB_RE = /^[a-z][a-z-]{0,63}$/;
 const DIGEST_RE = /^[0-9a-f]{64}$/;
+const WINDOWS_NODE_MAX = 500;
+const WINDOWS_NODE_RE = /^[A-Za-z]:\\(?:[^\\/:*?"<>|%!^&$`'\u0000-\u001f]+\\)*node\.exe$/i;
+const STUB_SAFE_RE = /^[A-Za-z0-9 _.,;:(){}[\]=+*/?'#@~<>&|-]+$/;
+
+function windowsNodePathSane(nodePath) {
+  if (/[\u2018-\u201e]/.test(nodePath)) return false;
+  return nodePath.split('\\').slice(1).every((part) => part !== '.' && part !== '..' && !/[ .]$/.test(part));
+}
+
+function assertSafeWindowsNodePath(nodePath) {
+  if (typeof nodePath !== 'string' || nodePath.length > WINDOWS_NODE_MAX || !WINDOWS_NODE_RE.test(nodePath) || !windowsNodePathSane(nodePath)) {
+    throw new Error('node is not at a safe absolute Windows path');
+  }
+}
 
 function canonicalCursorMcpGuardSource(version) {
   const spec = `@getmarrow/mcp@${version}`;
@@ -304,44 +318,42 @@ function psSingleQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
 }
 
-function assertSafePsPath(filePath, label) {
-  if (typeof filePath !== 'string' || !filePath.length || /[\u0000-\u001f"\u2018-\u201e]/.test(filePath)) {
-    throw new Error(`unsafe ${label} path for Windows PowerShell hook`);
+function assertSafeStubSource(stubSource) {
+  if (typeof stubSource !== 'string' || !stubSource.length || !STUB_SAFE_RE.test(stubSource)) {
+    throw new Error('unsafe Windows launcher stub source');
   }
 }
 
-function clineWindowsPreToolUseScript({ version, nodePath, launcherPath, digest }) {
+function clineWindowsPreToolUseScript({ version, nodePath, digest, stubSource }) {
   if (!VERSION_RE.test(String(version || ''))) throw new Error('invalid MCP version for Cline PowerShell hook');
   if (!DIGEST_RE.test(String(digest || ''))) throw new Error('invalid launcher digest for Cline PowerShell hook');
-  assertSafePsPath(nodePath, 'node.exe');
-  assertSafePsPath(launcherPath, 'launcher');
+  assertSafeWindowsNodePath(nodePath);
+  assertSafeStubSource(stubSource);
   const pkg = `--package=@getmarrow/mcp@${version}`;
   return [
     '# Marrow Cline PreToolUse native hook (Windows PowerShell)',
     "$ErrorActionPreference = 'Stop'",
     `$fail = ${psSingleQuote(CLINE_FAIL_CLOSED_JSON)}`,
     `$node = ${psSingleQuote(nodePath)}`,
-    `$launcher = ${psSingleQuote(launcherPath)}`,
-    `$expectedHash = ${psSingleQuote(digest)}`,
+    `$stub = ${psSingleQuote(stubSource)}`,
     'try {',
-    '  $item = Get-Item -LiteralPath $launcher -Force -ErrorAction Stop',
-    "  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'unsafe launcher' }",
-    '  $actualHash = (Get-FileHash -LiteralPath $launcher -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()',
-    "  if ($actualHash -ne $expectedHash) { throw 'launcher digest mismatch' }",
     '  $stdinData = [Console]::In.ReadToEnd()',
     '  $psi = New-Object System.Diagnostics.ProcessStartInfo',
     '  $psi.FileName = $node',
-    `  $psi.Arguments = "\`"$launcher\`" -- ${pkg} marrow-mcp cline-pre-action-hook"`,
+    `  $psi.Arguments = "-e \`"$stub\`" -- ${pkg} marrow-mcp cline-pre-action-hook"`,
     '  $psi.UseShellExecute = $false',
     '  $psi.RedirectStandardInput = $true',
     '  $psi.RedirectStandardOutput = $true',
-    '  $psi.RedirectStandardError = $true',
     '  $psi.CreateNoWindow = $true',
     '  $proc = [System.Diagnostics.Process]::Start($psi)',
+    '  $outTask = $proc.StandardOutput.ReadToEndAsync()',
     '  $proc.StandardInput.Write($stdinData)',
     '  $proc.StandardInput.Close()',
-    '  $output = $proc.StandardOutput.ReadToEnd().Trim()',
-    '  $proc.WaitForExit()',
+    '  if (-not $proc.WaitForExit(30000)) {',
+    '    try { $proc.Kill() } catch {}',
+    "    throw 'hook timeout'",
+    '  }',
+    '  $output = $outTask.GetAwaiter().GetResult().Trim()',
     '  if ($proc.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($output)) {',
     '    $parsed = $output | ConvertFrom-Json',
     '    $props = @($parsed.PSObject.Properties.Name | Sort-Object)',
@@ -359,38 +371,31 @@ function clineWindowsPreToolUseScript({ version, nodePath, launcherPath, digest 
   ].join('\n');
 }
 
-function clineWindowsTelemetryScript({ version, sub, nodePath, launcherPath, digest }) {
+function clineWindowsTelemetryScript({ version, sub, nodePath, digest, stubSource }) {
   if (!VERSION_RE.test(String(version || ''))) throw new Error('invalid MCP version for Cline PowerShell hook');
   if (!SUB_RE.test(String(sub || ''))) throw new Error('invalid entrypoint for Cline PowerShell hook');
   if (!DIGEST_RE.test(String(digest || ''))) throw new Error('invalid launcher digest for Cline PowerShell hook');
-  assertSafePsPath(nodePath, 'node.exe');
-  assertSafePsPath(launcherPath, 'launcher');
+  assertSafeWindowsNodePath(nodePath);
+  assertSafeStubSource(stubSource);
   const pkg = `--package=@getmarrow/mcp@${version}`;
   return [
     `# Marrow Cline ${sub} native hook (Windows PowerShell)`,
     "$ErrorActionPreference = 'SilentlyContinue'",
     `$node = ${psSingleQuote(nodePath)}`,
-    `$launcher = ${psSingleQuote(launcherPath)}`,
-    `$expectedHash = ${psSingleQuote(digest)}`,
+    `$stub = ${psSingleQuote(stubSource)}`,
     'try {',
-    '  $item = Get-Item -LiteralPath $launcher -Force -ErrorAction Stop',
-    '  if (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {',
-    '    $actualHash = (Get-FileHash -LiteralPath $launcher -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()',
-    '    if ($actualHash -eq $expectedHash) {',
-    '      $stdinData = [Console]::In.ReadToEnd()',
-    '      $psi = New-Object System.Diagnostics.ProcessStartInfo',
-    '      $psi.FileName = $node',
-    `      $psi.Arguments = "\`"$launcher\`" -- ${pkg} marrow-mcp ${sub}"`,
-    '      $psi.UseShellExecute = $false',
-    '      $psi.RedirectStandardInput = $true',
-    '      $psi.RedirectStandardOutput = $true',
-    '      $psi.RedirectStandardError = $true',
-    '      $psi.CreateNoWindow = $true',
-    '      $proc = [System.Diagnostics.Process]::Start($psi)',
-    '      $proc.StandardInput.Write($stdinData)',
-    '      $proc.StandardInput.Close()',
-    '      $proc.WaitForExit()',
-    '    }',
+    '  $stdinData = [Console]::In.ReadToEnd()',
+    '  $psi = New-Object System.Diagnostics.ProcessStartInfo',
+    '  $psi.FileName = $node',
+    `  $psi.Arguments = "-e \`"$stub\`" -- ${pkg} marrow-mcp ${sub}"`,
+    '  $psi.UseShellExecute = $false',
+    '  $psi.RedirectStandardInput = $true',
+    '  $psi.CreateNoWindow = $true',
+    '  $proc = [System.Diagnostics.Process]::Start($psi)',
+    '  $proc.StandardInput.Write($stdinData)',
+    '  $proc.StandardInput.Close()',
+    '  if (-not $proc.WaitForExit(10000)) {',
+    '    try { $proc.Kill() } catch {}',
     '  }',
     '} catch {}',
     'exit 0',
@@ -408,7 +413,11 @@ module.exports = {
   GROK_LAUNCH_FAILURE,
   SHIM_KINDS,
   SIMULATED_WINDOWS_NODE_PATH,
+  STUB_SAFE_RE,
+  WINDOWS_NODE_MAX,
+  WINDOWS_NODE_RE,
   WINDSURF_LAUNCH_FAILURE,
+  assertSafeWindowsNodePath,
   canonicalCursorMcpGuardSource,
   canonicalGeminiContextGuardSource,
   canonicalGeminiPreGuardSource,
@@ -417,5 +426,6 @@ module.exports = {
   clineWindowsPreToolUseScript,
   clineWindowsTelemetryScript,
   matchCanonicalShim,
+  windowsNodePathSane,
   windowsShimSource,
 };
