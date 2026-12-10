@@ -56,7 +56,7 @@ function harnessReloadPlan(detection = {}, changes = []) {
       restart: 'Start a new Codex session, then review the repository hooks with /hooks before treating them as trusted or live.',
     });
   }
-  if (detection.antigravity && !detection.windowsHooksSkipped) {
+  if (hooked(detection, 'antigravity', 'antigravity')) {
     clients.push({
       client: 'antigravity',
       restart: 'Restart Antigravity CLI so native hooks and MCP config load.',
@@ -67,6 +67,21 @@ function harnessReloadPlan(detection = {}, changes = []) {
       client: 'hermes',
       restart: 'Restart Hermes (the CLI session or `hermes gateway restart`) so it loads the Marrow MCP server from config.yaml.',
     });
+  }
+  const mcpReloadEntries = [
+    ['openclaw', 'OpenClaw', 'Restart OpenClaw so it loads the Marrow MCP server from openclaw.json.'],
+    ['pi', 'Pi', 'Restart Pi so it loads the Marrow MCP server from mcp.json.'],
+    ['vscode', 'VS Code', 'Reload VS Code so it loads the Marrow MCP server from .vscode/mcp.json.'],
+    ['opencode', 'OpenCode', 'Restart OpenCode so it loads the Marrow MCP server from opencode.json.'],
+    ['rooCode', 'Roo Code', 'Reload Roo Code so it loads the Marrow MCP server from .roo/mcp.json.'],
+    ['kiloCode', 'Kilo Code', 'Reload Kilo Code so it loads the Marrow MCP server from .kilocode/mcp.json.'],
+    ['zed', 'Zed', 'Restart Zed so it loads the Marrow context server from settings.json.'],
+    ['continueDev', 'Continue.dev', 'Reload Continue.dev so it loads the Marrow MCP server from mcpServers/marrow.yaml.'],
+  ];
+  for (const [flag, label, restart] of mcpReloadEntries) {
+    if (detection[flag] && (changes || []).some((change) => change?.applied && String(change.label || '').includes(label))) {
+      clients.push({ client: flag === 'rooCode' ? 'roo-code' : flag === 'kiloCode' ? 'kilo-code' : flag === 'continueDev' ? 'continue' : flag, restart });
+    }
   }
   if (clients.length === 0) {
     clients.push({
@@ -141,7 +156,7 @@ function firstCapturePath(detection = {}) {
       instruction: 'After restart and /hooks inspection, Grok uses global native pre-action, result, failure-result, and one nonblocking Stop closeout hook. Hooks remain user-toggleable, MCP tools stay on demand, and configuration does not verify observed runtime coverage. The governed runner remains an explicit bounded fallback.',
     };
   }
-  if (detection.antigravity && !detection.windowsHooksSkipped) {
+  if (hooked(detection, 'antigravity', 'antigravity')) {
     return {
       client: 'antigravity',
       capability_level: 'native_hooks',

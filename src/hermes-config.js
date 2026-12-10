@@ -375,6 +375,7 @@ function redactUndoLines(lines, startInEnv = false) {
 }
 
 function splitLines(text) {
+  if (!text) return [];
   const lines = text.split(/\r?\n/);
   if (lines.length > 0 && lines[lines.length - 1] === '' && /\r?\n$/.test(text)) lines.pop();
   return lines;

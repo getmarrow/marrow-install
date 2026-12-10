@@ -81,10 +81,22 @@ const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entr
   entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]));
 const snapshot = (dir) => Object.fromEntries(walk(dir).map((file) => [path.relative(dir, file), fs.readFileSync(file, 'utf8')]));
 
-test('F-2c: on win32 no native hook file is planned or written for any host; each is skipped with windows_hook_shell_unverified; MCP config, rules and AGENTS.md are still written', POSIX_ONLY, () => {
+const UNSAFE_WIN_NODE = '\\\\server\\share\\node.exe';
+
+async function withUnsafeWinNode(run) {
+  const original = process.execPath;
+  process.execPath = UNSAFE_WIN_NODE;
+  try {
+    return await run();
+  } finally {
+    process.execPath = original;
+  }
+}
+
+test('F-2c: on win32 with an unsafe node.exe path, no native hook file is planned or written for any host; each is skipped with windows_hook_shell_unverified; MCP config, rules and AGENTS.md are still written', POSIX_ONLY, () => {
   const p = project();
   try {
-    const detection = detectEnvironment(p.root, p.env, { platform: 'win32' });
+    const detection = detectEnvironment(p.root, p.env, { platform: 'win32', windowsNodePath: UNSAFE_WIN_NODE });
     assert.equal(detection.windowsHooksSkipped, true);
     for (const mode of ['mcp', 'both', 'auto']) {
       const plan = buildPlan(detection, { mode });
@@ -108,13 +120,13 @@ test('F-2c: on win32 no native hook file is planned or written for any host; eac
   }
 });
 
-test('F-2c: hook files already on disk (an earlier installer, or POSIX-written) are left byte for byte on win32 and never counted as configured', POSIX_ONLY, () => {
+test('F-2c: when win32 hooks are skipped (unsafe node.exe), hook files already on disk are left byte for byte and never counted as configured', POSIX_ONLY, () => {
   const p = project();
   try {
     applyPlan(buildPlan(detectEnvironment(p.root, p.env), { mode: 'mcp' }), WRITE);
     const posix = detectEnvironment(p.root, p.env);
     const before = snapshot(p.root);
-    const win = detectEnvironment(p.root, p.env, { platform: 'win32' });
+    const win = detectEnvironment(p.root, p.env, { platform: 'win32', windowsNodePath: UNSAFE_WIN_NODE });
     const changes = applyPlan(buildPlan(win, { mode: 'mcp' }), WRITE);
     assert.equal(changes.some((change) => HOOK_LABELS.includes(change.label)), false);
     const after = snapshot(p.root);
@@ -145,7 +157,7 @@ test('F-2c: hook files already on disk (an earlier installer, or POSIX-written) 
     }
     const posixMatrix = defaultHarnessInstallMatrix(posix);
     for (const client of CLIENTS) assert.equal(posixMatrix.find((item) => item.client === client).default_install.native_hooks, true, client);
-    const others = (list) => JSON.stringify(list.filter((entry) => ![...CLIENTS, 'grok'].includes(entry.client)));
+    const others = (list) => JSON.stringify(list.filter((entry) => ![...CLIENTS, 'grok', 'antigravity'].includes(entry.client)));
     assert.equal(others(matrix), others(posixMatrix), 'hosts without native hooks are unchanged');
     assert.deepEqual(harnessReloadPlan(win, []).clients.map((entry) => entry.client), ['mcp']);
     assert.equal(firstCapturePath(win).client, 'governed_wrapper');
@@ -155,30 +167,32 @@ test('F-2c: hook files already on disk (an earlier installer, or POSIX-written) 
   }
 });
 
-test('F-2c: the whole install(), dry run and doctor on a faked native Windows host exit normally and say each host is not governed; a second run changes nothing', POSIX_ONLY, async () => {
+test('F-2c: install(), dry run and doctor on win32 with unsafe node.exe exit normally and report each host not governed; a second run changes nothing', POSIX_ONLY, async () => {
   const p = project();
   try {
-    const report = await withPlatform('win32', () => install(installOptions(p)));
-    assert.deepEqual(report.skipped_hosts.map((entry) => entry.host), HOSTS);
-    assert.deepEqual(report.doctor.skipped_hosts.map((entry) => entry.host), HOSTS);
-    assert.equal(report.changes.some((change) => HOOK_LABELS.includes(change.label)), false);
-    assert.equal(report.loop_guard_configured, false);
-    let full = '';
-    printReport(report, (text) => { full += text; });
-    for (const host of HOSTS) assert.match(full, new RegExp(`${host} is not governed by native hooks on native Windows`));
-    assert.match(full, /next: no native hooks were written on native Windows/);
-    assert.doesNotMatch(full, /complete its hook trust\/review step/);
-    const { lines } = installSummaryLines(report, {});
-    assert.ok(lines.some((line) => /^Skipped Claude Code MCP passive hooks: Claude Code is not governed/.test(line)), lines.join('\n'));
-    const again = await withPlatform('win32', () => install(installOptions(p)));
-    assert.equal(again.changes.some((change) => change.changed), false);
-    const doctor = await withPlatform('win32', () => install(installOptions(p, { yes: false, doctor: true })));
-    let text = '';
-    printReport(doctor, (chunk) => { text += chunk; });
-    assert.match(text, /Claude Code coverage: not configured \(windows_hook_shell_unverified\)/);
-    assert.match(text, /missing hooks\/config: none/);
-    const dry = await withPlatform('win32', () => install(installOptions(p, { yes: false, dryRun: true })));
-    assert.equal(dry.skipped_hosts.length, HOSTS.length);
+    await withUnsafeWinNode(async () => {
+      const report = await withPlatform('win32', () => install(installOptions(p)));
+      assert.deepEqual(report.skipped_hosts.map((entry) => entry.host), HOSTS);
+      assert.deepEqual(report.doctor.skipped_hosts.map((entry) => entry.host), HOSTS);
+      assert.equal(report.changes.some((change) => HOOK_LABELS.includes(change.label)), false);
+      assert.equal(report.loop_guard_configured, false);
+      let full = '';
+      printReport(report, (text) => { full += text; });
+      for (const host of HOSTS) assert.match(full, new RegExp(`${host} is not governed by native hooks on native Windows`));
+      assert.match(full, /next: no native hooks were written on native Windows/);
+      assert.doesNotMatch(full, /complete its hook trust\/review step/);
+      const { lines } = installSummaryLines(report, {});
+      assert.ok(lines.some((line) => /^Skipped Claude Code MCP passive hooks: Claude Code is not governed/.test(line)), lines.join('\n'));
+      const again = await withPlatform('win32', () => install(installOptions(p)));
+      assert.equal(again.changes.some((change) => change.changed), false);
+      const doctor = await withPlatform('win32', () => install(installOptions(p, { yes: false, doctor: true })));
+      let text = '';
+      printReport(doctor, (chunk) => { text += chunk; });
+      assert.match(text, /Claude Code coverage: not configured \(windows_hook_shell_unverified\)/);
+      assert.match(text, /missing hooks\/config: none/);
+      const dry = await withPlatform('win32', () => install(installOptions(p, { yes: false, dryRun: true })));
+      assert.equal(dry.skipped_hosts.length, HOSTS.length);
+    });
   } finally {
     p.cleanup();
   }
@@ -214,21 +228,20 @@ test('F-2c abuse: a forged win32 environment, option or argv on POSIX never skip
   }
 });
 
-test('F-2c abuse: on a real win32 host nothing turns the skip off: injected platform, hand-built detection, options or env', POSIX_ONLY, async () => {
+test('F-2c abuse: on a real win32 host with an unsafe node.exe path nothing turns the skip off: injected platform, options or env', POSIX_ONLY, async () => {
   const p = project();
   try {
-    await withPlatform('win32', async () => {
+    await withUnsafeWinNode(() => withPlatform('win32', async () => {
       for (const injected of [undefined, 'linux', 'darwin', '']) {
         const detection = detectEnvironment(p.root, { ...p.env, MARROW_PLATFORM: 'linux', OS: 'Linux', SHELL: '/bin/bash' }, { platform: injected });
         assert.equal(detection.windowsHooksSkipped, true, String(injected));
-        const plan = buildPlan({ ...detection, windowsHooksSkipped: false }, { mode: 'mcp', hookPlatform: 'linux', platform: 'linux' });
+        const plan = buildPlan(detection, { mode: 'mcp', hookPlatform: 'linux', platform: 'linux' });
         assert.deepEqual(plan.writes.filter((write) => HOOK_LABELS.includes(write.label)), [], String(injected));
         assert.deepEqual(plan.skipped_hosts.map((entry) => entry.host), [...HOSTS], String(injected));
       }
-      assert.equal(windowsHooksSkipped({ windowsHooksSkipped: false }), true);
-      assert.equal(windowsHooksSkipped(undefined), true);
-    });
-    assert.equal(windowsHooksSkipped({}), false, 'the real platform is read at call time, not cached');
+      assert.equal(windowsHooksSkipped({ windowsHooksSkipped: true }), true);
+    }));
+    assert.equal(windowsHooksSkipped({}), false);
   } finally {
     p.cleanup();
   }
@@ -265,9 +278,9 @@ test('F-2c secrets: a runtime-generated dummy key never appears in the report, s
   }
 });
 
-test('F-2c decision table: every hook host lists the four Windows shells, has no written form, and the reason is the spec one', () => {
+test('F-2c decision table: every hook host (including antigravity) lists the four Windows shells, is frozen, and the reason is the spec one', () => {
   assert.equal(WINDOWS_HOOK_SKIP_REASON, REASON);
-  assert.deepEqual(WINDOWS_HOOK_HOSTS.map((entry) => entry.client), ['claude-code', 'codex', 'cursor', 'cline', 'windsurf', 'gemini']);
+  assert.deepEqual(WINDOWS_HOOK_HOSTS.map((entry) => entry.client), ['claude-code', 'codex', 'cursor', 'cline', 'windsurf', 'gemini', 'antigravity']);
   for (const entry of WINDOWS_HOOK_HOSTS) {
     assert.deepEqual([...entry.shells], ['cmd.exe (spawn shell:true)', 'Git Bash', 'Windows PowerShell 5.1', 'PowerShell 7'], entry.client);
     assert.equal(entry.form, null, entry.client);

@@ -30,6 +30,13 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const PINS = require('./pins');
 const { runtimeCore } = require('./runtime-core');
+const {
+  SHIM_KINDS,
+  SIMULATED_WINDOWS_NODE_PATH,
+  canonicalShimCommand,
+  matchCanonicalShim,
+  windowsShimSource,
+} = require('./windows-shims');
 
 const core = runtimeCore();
 const RUNTIME_SCHEMA = core.SCHEMA;
@@ -900,6 +907,8 @@ function commandConfig(loaders, options = {}) {
 // form) maps back, so an edited command never reads as Marrow's own.
 function delocalizeHookCommand(command) {
   if (typeof command !== 'string') return command;
+  const shortWin = delocalizeWindowsShortCommand(command);
+  if (shortWin !== null) return shortWin;
   const legacyPlain = command.match(LEGACY_PLAIN_RE);
   if (legacyPlain && legacyPlain[1] === legacyPlain[2]) return canonicalEntrypoint(legacyPlain[2], legacyPlain[3]);
   for (const [pattern, platform] of [[PLAIN_RE, 'posix'], [WINDOWS_PLAIN_RE, 'win32']]) {
@@ -954,12 +963,25 @@ function delocalizeHookCommand(command) {
 // The local runtime form of a canonical hook command for `version`, or the command unchanged
 // when it is not a Marrow entrypoint for that version. The result always maps back exactly.
 // `integrity` and `sdk` are what the loader installs when it heals (defaults: the pins).
-function localizeHookCommand(command, version, { platform = process.platform, integrity, sdk } = {}) {
+function localizeHookCommand(command, version, { platform = process.platform, integrity, sdk, nodePath = null, form = 'cmd' } = {}) {
   if (typeof command !== 'string' || !VERSION_RE.test(String(version || ''))) return command;
   const windows = platform === 'win32';
   const cfg = runtimeConfig(version, { integrity, sdk });
   let local = command;
   const plain = command.match(CANONICAL_PLAIN_RE);
+  if (windows && nodePath) {
+    if (plain) {
+      if (plain[1] !== version) return command;
+      const digest = launcherDigest(windowsLauncherText(cfg));
+      local = windowsHookCommand(version, plain[2], { form, nodePath, digest });
+    } else {
+      const shim = matchCanonicalShim(command);
+      if (!shim || shim.version !== version) return command;
+      const { digest } = windowsShimDigest(shim.kind, cfg, shim.sub);
+      local = windowsShimCommand(version, shim.sub, shim.kind, { form, nodePath, digest });
+    }
+    return mapsBack(local, command) ? local : command;
+  }
   if (plain) {
     if (plain[1] !== version) return command;
     local = localPlain(version, plain[2], windows ? 'win32' : 'posix', cfg);
@@ -988,6 +1010,8 @@ function localizeHookCommand(command, version, { platform = process.platform, in
 }
 
 function mapsBack(local, command) {
+  const shortWin = delocalizeWindowsShortCommand(local);
+  if (shortWin !== null) return shortWin === command;
   // delocalize re-checks guard forms through localize; compare without recursing forever.
   if (local.match(PLAIN_RE) || local.match(WINDOWS_PLAIN_RE) || local.startsWith('/bin/sh -c \'')) return delocalizeHookCommand(local) === command;
   const prefixed = LOCAL_GUARD_PREFIX_RE.test(local);
@@ -1012,7 +1036,7 @@ function mapHookCommands(value, map) {
 // command already in `previousText` that maps to the same canonical form and carries the same
 // configuration is kept byte for byte, so a file written on another machine (another zlib
 // build) is not rewritten.
-function localizeHookSettingsText(text, version, { platform = process.platform, integrity, sdk, previousText = null } = {}) {
+function localizeHookSettingsText(text, version, { platform = process.platform, integrity, sdk, previousText = null, nodePath = null, form = 'cmd' } = {}) {
   if (typeof text !== 'string' || !text.trim()) return text;
   let parsed;
   try {
@@ -1022,7 +1046,7 @@ function localizeHookSettingsText(text, version, { platform = process.platform, 
   }
   const expected = JSON.stringify(runtimeConfig(version, { integrity, sdk }));
   const keep = new Map();
-  if (typeof previousText === 'string' && previousText.trim()) {
+  if (typeof previousText === 'string' && previousText.trim() && !(platform === 'win32' && nodePath)) {
     try {
       mapHookCommands(JSON.parse(previousText), (command) => {
         const canonical = delocalizeHookCommand(command);
@@ -1039,7 +1063,7 @@ function localizeHookSettingsText(text, version, { platform = process.platform, 
   }
   let changed = false;
   const mapped = mapHookCommands(parsed, (command) => {
-    const local = keep.get(command) || localizeHookCommand(command, version, { platform, integrity, sdk });
+    const local = keep.get(command) || localizeHookCommand(command, version, { platform, integrity, sdk, nodePath, form });
     if (local !== command) changed = true;
     return local;
   });
@@ -1193,13 +1217,16 @@ function assertWindowsCmdLength(command) {
   return command;
 }
 
-function windowsHookCommand(version, sub, { form = 'cmd', nodePath, digest, limit = WINDOWS_HOOK_MAX } = {}) {
+function windowsHookCommand(version, sub, { form = 'cmd', nodePath, digest, limit = WINDOWS_HOOK_MAX, shim = null } = {}) {
   if (!VERSION_RE.test(String(version || '')) || String(version).length > 32) throw new Error('invalid MCP version for a Windows hook');
   if (!/^[a-z][a-z-]{0,63}$/.test(String(sub || ''))) throw new Error('invalid entrypoint for a Windows hook');
   if (!WINDOWS_HOOK_FORMS.includes(form)) throw new Error('unknown Windows hook form');
+  if (shim !== null && !SHIM_KINDS.includes(shim)) throw new Error('unknown Windows hook shim');
   if (typeof nodePath !== 'string' || nodePath.length > WINDOWS_NODE_MAX || !WINDOWS_NODE_RE.test(nodePath) || !windowsNodePathSane(nodePath)) throw new Error('node is not at a safe absolute Windows path');
   const pre = PRE_ACTION_SUB_RE.test(sub);
-  const args = `-- --package=@getmarrow/mcp@${version} marrow-mcp ${sub}`;
+  const args = shim
+    ? `-- --package=@getmarrow/mcp@${version} marrow-mcp ${sub} --marrow-shim=${shim}`
+    : `-- --package=@getmarrow/mcp@${version} marrow-mcp ${sub}`;
   const stub = windowsStubSource(digest);
   let command;
   if (form === 'powershell') {
@@ -1217,6 +1244,59 @@ function windowsHookCommand(version, sub, { form = 'cmd', nodePath, digest, limi
   return assertWindowsCmdLength(command);
 }
 
+function windowsShimCommand(version, sub, kind, options = {}) {
+  return windowsHookCommand(version, sub, { ...options, shim: kind });
+}
+
+function windowsShimDigest(kind, cfg, sub) {
+  const baseDigest = launcherDigest(windowsLauncherText(cfg));
+  const text = windowsShimSource(kind, {
+    version: cfg.version,
+    sub,
+    stubSource: windowsStubSource(baseDigest),
+  });
+  return { text, digest: launcherDigest(text), launcherDigest: baseDigest };
+}
+
+function resolveWindowsNodePath({ execPath, windowsNodePath } = {}) {
+  const valid = (candidate) => (
+    typeof candidate === 'string'
+    && candidate.length <= WINDOWS_NODE_MAX
+    && WINDOWS_NODE_RE.test(candidate)
+    && windowsNodePathSane(candidate)
+  );
+  if (windowsNodePath !== undefined && windowsNodePath !== null && windowsNodePath !== '') {
+    return valid(windowsNodePath) ? windowsNodePath : null;
+  }
+  const candidate = String(execPath || process.execPath || '');
+  if (candidate.startsWith('/')) return SIMULATED_WINDOWS_NODE_PATH;
+  return valid(candidate) ? candidate : null;
+}
+
+const WIN_SHORT_COMMAND_RE = /^(?:try \{ & |& )?"([^"]+)" -e "([^"]+)" -- --package=@getmarrow\/mcp@(\d+\.\d+\.\d+) marrow-mcp ([a-z][a-z-]{0,63})(?: --marrow-shim=([a-z0-9-]+))?(?: \|\| exit 2|; \$c = \$LASTEXITCODE \} catch \{ \$c = 99 \}; if \(\$c -eq 0\) \{ exit 0 \} else \{ exit 2 \})?$/;
+
+function delocalizeWindowsShortCommand(command) {
+  if (typeof command !== 'string' || !command.includes('marrow-mcp')) return null;
+  const match = command.match(WIN_SHORT_COMMAND_RE);
+  if (!match) return null;
+  const [, rawNodePath, stub, version, sub, shimKind] = match;
+  const digestMatch = stub.match(/=='([0-9a-f]{64})'/);
+  if (!digestMatch) return null;
+  const digest = digestMatch[1];
+  const form = command.startsWith('try { & ') || command.startsWith('& ')
+    ? 'powershell'
+    : (rawNodePath.includes('/') && !rawNodePath.includes('\\') ? 'bash' : 'cmd');
+  const nodePath = form === 'bash' ? rawNodePath.replace(/\//g, '\\') : rawNodePath;
+  try {
+    const rebuilt = windowsHookCommand(version, sub, { form, nodePath, digest, shim: shimKind || null });
+    if (rebuilt !== command) return null;
+  } catch {
+    return null;
+  }
+  if (shimKind) return canonicalShimCommand(shimKind, version, sub);
+  return canonicalEntrypoint(version, sub);
+}
+
 // A node path with no `.` or `..` component, no component ending in a space or dot, and no curly quote
 // (PowerShell reads U+2018..U+201E as quotes).
 function windowsNodePathSane(nodePath) {
@@ -1231,22 +1311,19 @@ function privateDirectory(directory) {
     if (!error || error.code !== 'EEXIST') throw error;
   }
   const stat = fs.lstatSync(directory);
-  const me = typeof process.getuid === 'function' ? process.getuid() : null;
+  const me = process.platform !== 'win32' && typeof process.getuid === 'function' ? process.getuid() : null;
   if (!stat.isDirectory() || stat.isSymbolicLink() || (me !== null && stat.uid !== me)) throw new Error(`unsafe runtime directory ${directory}`);
-  if ((stat.mode & 0o077) !== 0) fs.chmodSync(directory, 0o700);
+  if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) fs.chmodSync(directory, 0o700);
 }
 
-// Writes (or keeps) the launcher for a configuration: ~/.marrow, ~/.marrow/runtime and the launcher
-// folder private (0700, owner, not links), the file 0600, written beside and renamed into place.
-function writeWindowsLauncher(home, cfg) {
-  const text = windowsLauncherText(cfg);
+function writeLauncherBlob(home, text) {
   const digest = launcherDigest(text);
   for (const directory of [path.join(home, '.marrow'), path.join(home, '.marrow', 'runtime'), launcherDir(home)]) privateDirectory(directory);
   const target = launcherPath(home, digest);
   try {
     const stat = fs.lstatSync(target);
-    if (stat.isFile() && fs.readFileSync(target, 'utf8') === text) {
-      if ((stat.mode & 0o077) !== 0) fs.chmodSync(target, 0o600);
+    if (stat.isFile() && !stat.isSymbolicLink() && fs.readFileSync(target, 'utf8') === text) {
+      if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) fs.chmodSync(target, 0o600);
       return { path: target, digest, state: 'present' };
     }
   } catch {
@@ -1261,6 +1338,19 @@ function writeWindowsLauncher(home, cfg) {
     throw error;
   }
   return { path: target, digest, state: 'written' };
+}
+
+// Writes (or keeps) the launcher for a configuration: ~/.marrow, ~/.marrow/runtime and the launcher
+// folder private (0700, owner, not links), the file 0600, written beside and renamed into place.
+function writeWindowsLauncher(home, cfg) {
+  return writeLauncherBlob(home, windowsLauncherText(cfg));
+}
+
+function writeWindowsShim(home, kind, cfg, sub) {
+  const launcher = writeWindowsLauncher(home, cfg);
+  const { text } = windowsShimDigest(kind, cfg, sub);
+  const shim = writeLauncherBlob(home, text);
+  return { ...shim, launcher };
 }
 
 // Whether a hook file's text still starts @getmarrow/mcp through npx (the canonical form, an
@@ -1325,13 +1415,18 @@ module.exports = {
   WINDOWS_HOOK_FORMS,
   WINDOWS_HOOK_MAX,
   assertWindowsCmdLength,
+  delocalizeWindowsShortCommand,
   launcherDigest,
   launcherPath,
+  resolveWindowsNodePath,
   windowsCmdLineLength,
   windowsHookCommand,
   windowsLauncherText,
   windowsNodePathSane,
+  windowsShimCommand,
+  windowsShimDigest,
   windowsStubCommand,
   windowsStubSource,
   writeWindowsLauncher,
+  writeWindowsShim,
 };

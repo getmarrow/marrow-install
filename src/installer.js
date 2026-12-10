@@ -46,6 +46,8 @@ const {
   delocalizeHookScriptText,
   ensureMcpRuntime,
   hookTextUsesNpx,
+  launcherDigest,
+  launcherPath,
   localizeHookScriptText,
   localizeHookSettingsText,
   mapHookCommands,
@@ -59,9 +61,29 @@ const {
   readMinRuntimeVersion,
   removeMcpRuntime,
   removeOtherRuntimes,
+  resolveWindowsNodePath,
+  runtimeConfig,
   verifyMcpRuntime,
+  windowsLauncherText,
   writeMinRuntimeVersion,
+  writeWindowsLauncher,
+  writeWindowsShim,
 } = require('./mcp-runtime');
+const {
+  clineWindowsPreToolUseScript,
+  clineWindowsTelemetryScript,
+} = require('./windows-shims');
+const {
+  continueMcpYaml,
+  isMarrowContinueYaml,
+  planZedContextServersConfig,
+  upsertOpenCodeMcpObject,
+  upsertVscodeMcpObject,
+  withoutMarrowOpenCodeMcpServer,
+  withoutMarrowVscodeMcpServer,
+  withoutMarrowZedContextServer,
+  zedManualBlock,
+} = require('./harness-configs');
 const {
   MCP_ADAPTER_VERSION,
   MCP_ADAPTER_SOURCE_SHA,
@@ -451,7 +473,7 @@ const CODEX_SESSION_TIMEOUT_SECONDS = 3;
 const GEMINI_HOOK_TIMEOUT_MS = 5000;
 const GEMINI_CLOSEOUT_TIMEOUT_MS = 3000;
 const NATIVE_EXPECTED_HOOKS = ['prompt', 'pre_action', 'action_result', 'session_end'];
-const SOURCE_CLIENTS = new Set(['claude-code', 'cursor', 'composer', 'windsurf', 'openclaw', 'codex', 'gemini', 'grok', 'antigravity', 'deepseek', 'qwen', 'kimi', 'minimax', 'cline', 'opencode', 'hermes', 'glm', 'mcp', 'ci', 'custom', 'unknown']);
+const SOURCE_CLIENTS = new Set(['claude-code', 'cursor', 'composer', 'windsurf', 'openclaw', 'codex', 'gemini', 'grok', 'antigravity', 'pi', 'vscode', 'roo-code', 'kilo-code', 'zed', 'continue', 'deepseek', 'qwen', 'kimi', 'minimax', 'cline', 'opencode', 'hermes', 'glm', 'mcp', 'ci', 'custom', 'unknown']);
 const TOOL_PROFILES = new Set(['primary', 'core', 'full']);
 const TOOL_PROFILE_EXPECTED_COUNTS = Object.freeze({ primary: 17, core: 7, full: null });
 const TOOL_PROFILE_EXACT_FIX = 'Unset MARROW_TOOL_PROFILE to use primary, or set MARROW_TOOL_PROFILE=core or MARROW_TOOL_PROFILE=full, then restart the owning harness and run npx @getmarrow/install@latest doctor --self-test.';
@@ -487,6 +509,12 @@ const HARNESS_CAPABILITY_REGISTRY = Object.freeze([
   { client: 'gemini', capability_level: 'native_hooks', automatic: ['pre_action', 'action_result', 'turn_closeout'], install_surface: 'mcp' },
   { client: 'grok', capability_level: 'native_hooks', automatic: ['pre_action', 'action_result', 'turn_closeout'], install_surface: 'mcp' },
   { client: 'antigravity', capability_level: 'native_hooks', automatic: ['pre_action', 'action_result', 'turn_closeout'], install_surface: 'mcp' },
+  { client: 'pi', capability_level: 'mcp', automatic: ['mcp_tool_calls'], install_surface: 'mcp' },
+  { client: 'vscode', capability_level: 'mcp', automatic: ['mcp_tool_calls'], install_surface: 'mcp' },
+  { client: 'roo-code', capability_level: 'mcp', automatic: ['mcp_tool_calls'], install_surface: 'mcp' },
+  { client: 'kilo-code', capability_level: 'mcp', automatic: ['mcp_tool_calls'], install_surface: 'mcp' },
+  { client: 'zed', capability_level: 'mcp', automatic: ['mcp_tool_calls'], install_surface: 'mcp' },
+  { client: 'continue', capability_level: 'mcp', automatic: ['mcp_tool_calls'], install_surface: 'mcp' },
   { client: 'deepseek', capability_level: 'governed_wrapper', automatic: ['pre_action', 'action_result', 'outcome_closure'], install_surface: 'runner' },
   { client: 'qwen', capability_level: 'governed_wrapper', automatic: ['pre_action', 'action_result', 'outcome_closure'], install_surface: 'runner' },
   { client: 'kimi', capability_level: 'governed_wrapper', automatic: ['pre_action', 'action_result', 'outcome_closure'], install_surface: 'runner' },
@@ -864,6 +892,18 @@ function inspectMcpConfigurations(detection, options = {}) {
     detection?.paths?.antigravityMcp,
     detection?.paths?.antigravityIdeMcp,
     detection?.paths?.antigravityHooks,
+    detection?.paths?.hermesConfig,
+    detection?.paths?.openclawJson,
+    detection?.paths?.piMcp,
+    detection?.paths?.vscodeMcp,
+    detection?.paths?.copilotInstructions,
+    detection?.paths?.opencodeJson,
+    detection?.paths?.rooMcp,
+    detection?.paths?.rooRules,
+    detection?.paths?.kiloMcp,
+    detection?.paths?.kiloRules,
+    detection?.paths?.zedSettings,
+    detection?.paths?.continueMcp,
     path.join(home, '.claude', 'settings.json'),
     path.join(home, '.claude.json'),
     path.join(home, '.cursor', 'mcp.json'),
@@ -875,11 +915,17 @@ function inspectMcpConfigurations(detection, options = {}) {
     path.join(home, '.gemini', 'config', 'mcp_config.json'),
     path.join(home, '.gemini', 'config', 'hooks.json'),
     path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
+    path.join(home, '.openclaw', 'openclaw.json'),
+    path.join(home, '.pi', 'agent', 'mcp.json'),
+    path.join(home, '.config', 'opencode', 'opencode.json'),
+    path.join(home, '.config', 'zed', 'settings.json'),
+    path.join(home, '.continue', 'mcpServers', 'marrow.yaml'),
   ];
   const versions = [];
   let filesChecked = 0;
   let configurationsFound = 0;
   let unknownVersionConfigurations = 0;
+  const MANAGED_BLOCK_BASENAMES = new Set(['AGENTS.md', 'CLAUDE.md', 'copilot-instructions.md', '.roorules', '.kilocoderules']);
   for (const filePath of [...new Set(configuredPaths.filter(Boolean).map((entry) => path.resolve(String(entry))))]) {
     try {
       if (!fs.existsSync(filePath)) continue;
@@ -887,7 +933,7 @@ function inspectMcpConfigurations(detection, options = {}) {
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) continue;
       filesChecked += 1;
       const raw = fs.readFileSync(filePath, 'utf8');
-      const inspected = path.basename(filePath) === 'AGENTS.md'
+      const inspected = MANAGED_BLOCK_BASENAMES.has(path.basename(filePath))
         ? marrowManagedBlockInText(raw)
         : raw;
       const specs = mcpVersionsInText(inspected);
@@ -952,6 +998,22 @@ function sourceClient() {
     antigravity: 'antigravity',
     agy: 'antigravity',
     'antigravity-cli': 'antigravity',
+    pi: 'pi',
+    'pi-coding-agent': 'pi',
+    vscode: 'vscode',
+    'vs-code': 'vscode',
+    copilot: 'vscode',
+    'github-copilot': 'vscode',
+    roo: 'roo-code',
+    'roo-code': 'roo-code',
+    roocode: 'roo-code',
+    kilo: 'kilo-code',
+    'kilo-code': 'kilo-code',
+    kilocode: 'kilo-code',
+    zed: 'zed',
+    continue: 'continue',
+    'continue-dev': 'continue',
+    'continue.dev': 'continue',
     deepseek: 'deepseek',
     qwen: 'qwen',
     kimi: 'kimi',
@@ -1229,6 +1291,13 @@ function detectedClient(detection) {
   if (detection.antigravity || detection.antigravityIde) return 'antigravity';
   if (detection.hermes) return 'hermes';
   if (detection.codex) return 'codex';
+  if (detection.vscode) return 'vscode';
+  if (detection.opencode) return 'opencode';
+  if (detection.pi) return 'pi';
+  if (detection.rooCode) return 'roo-code';
+  if (detection.kiloCode) return 'kilo-code';
+  if (detection.zed) return 'zed';
+  if (detection.continueDev) return 'continue';
   return 'custom';
 }
 
@@ -1252,7 +1321,44 @@ function executableOnPath(name, env = process.env) {
 const HOME_HARNESS_DETECTORS = Object.freeze([
   Object.freeze({
     client: 'hermes',
-    detect: ({ home, env }) => exists(hermesPaths(home, env).config) || executableOnPath('hermes', env),
+    detect: ({ home, env }) => exists(hermesPaths(home, env).home)
+      || exists(hermesPaths(home, env).config)
+      || executableOnPath('hermes', env),
+  }),
+  Object.freeze({
+    client: 'openclaw',
+    detect: ({ home, env }) => exists(path.join(home, '.openclaw'))
+      || exists(path.join(home, '.openclaw', 'openclaw.json'))
+      || executableOnPath('openclaw', env)
+      || Boolean(env.OPENCLAW_HOME || env.OPENCLAW_AGENT_ID),
+  }),
+  Object.freeze({
+    client: 'pi',
+    detect: ({ home, env }) => exists(path.join(home, '.pi', 'agent'))
+      || executableOnPath('pi', env),
+  }),
+  Object.freeze({
+    client: 'opencode',
+    detect: ({ home, env }) => exists(path.join(home, '.config', 'opencode'))
+      || exists(path.join(home, '.config', 'opencode', 'opencode.json'))
+      || executableOnPath('opencode', env),
+  }),
+  Object.freeze({
+    client: 'roo-code',
+    detect: ({ home }) => exists(path.join(home, '.roo')),
+  }),
+  Object.freeze({
+    client: 'kilo-code',
+    detect: ({ home }) => exists(path.join(home, '.kilocode')),
+  }),
+  Object.freeze({
+    client: 'zed',
+    detect: ({ home, env }) => exists(path.join(home, '.config', 'zed', 'settings.json'))
+      || executableOnPath('zed', env),
+  }),
+  Object.freeze({
+    client: 'continue',
+    detect: ({ home }) => exists(path.join(home, '.continue')),
   }),
   Object.freeze({
     client: 'cursor',
@@ -1360,17 +1466,18 @@ function safeRead(filePath) {
   return exists(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
 }
 
-function assertSafeGrokHookTarget(homePath, targetPath) {
+function assertSafeGrokHookTarget(homePath, targetPath, { platform = process.platform } = {}) {
+  const isWin = platform === 'win32' || process.platform === 'win32';
   const home = path.resolve(homePath);
   const target = path.resolve(targetPath);
   const expected = path.join(home, '.grok', 'hooks', 'marrow.json');
   if (target !== expected) throw new Error('Refusing Grok hook write outside the direct owner hook path');
-  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const uid = !isWin && typeof process.getuid === 'function' ? process.getuid() : null;
   const checkDirectory = (directory) => {
     if (!exists(directory)) return;
     const stat = fs.lstatSync(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink()
-      || (uid !== null && stat.uid !== uid) || (stat.mode & 0o022) !== 0) {
+      || (uid !== null && stat.uid !== uid) || (!isWin && (stat.mode & 0o022) !== 0)) {
       // F5: a folder that is yours and only writable by others (a group-writable home) names the same chmod fix the
       // other group-writable checks give; the path is pasted only when it is plain (seatbelt-status safeFixPath).
       const onlyWritable = stat.isDirectory() && !stat.isSymbolicLink() && (uid === null || stat.uid === uid);
@@ -1386,7 +1493,7 @@ function assertSafeGrokHookTarget(homePath, targetPath) {
   if (exists(target)) {
     const stat = fs.lstatSync(target);
     if (!stat.isFile() || stat.isSymbolicLink()
-      || (uid !== null && stat.uid !== uid) || (stat.mode & 0o022) !== 0) {
+      || (uid !== null && stat.uid !== uid) || (!isWin && (stat.mode & 0o022) !== 0)) {
       throw new Error('Refusing Grok hook write to unsafe owner file');
     }
   }
@@ -1484,7 +1591,24 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
   const root = projectRoot(cwd, env);
   const home = env.HOME || env.USERPROFILE || os.homedir();
   const rootIsHome = realFolder(root) === realFolder(home);
+  const effectivePlatform = process.platform === 'win32'
+    ? 'win32'
+    : (options?.platform === 'win32' ? 'win32' : process.platform);
+  const isWin = effectivePlatform === 'win32';
+  const windowsNodePath = isWin
+    ? resolveWindowsNodePath({ execPath: options?.execPath || process.execPath, windowsNodePath: options?.windowsNodePath })
+    : null;
+  const windowsHooksUnavailable = isWin && !windowsNodePath;
   const antigravityProjectMcp = !rootIsHome && exists(path.join(root, '.gemini', 'config', 'mcp_config.json'));
+  const openclawHome = String(env.OPENCLAW_HOME || '').trim()
+    ? path.resolve(String(env.OPENCLAW_HOME).trim())
+    : path.join(home, '.openclaw');
+  const openclawProjectJson = findUp(root, ['openclaw.json'], 4);
+  const piProject = !rootIsHome && exists(path.join(root, '.pi'));
+  const opencodeProject = !rootIsHome && exists(path.join(root, 'opencode.json'));
+  const zedProject = !rootIsHome && exists(path.join(root, '.zed'));
+  const continueProject = !rootIsHome && exists(path.join(root, '.continue'));
+  const clineExt = isWin ? '.ps1' : '';
   const paths = {
     root,
     packageJson: path.join(root, 'package.json'),
@@ -1504,9 +1628,9 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
     antigravityHooks: rootIsHome
       ? path.join(home, '.gemini', 'config', 'hooks.json')
       : path.join(root, '.agents', 'hooks.json'),
-    clinePreToolUseHook: path.join(root, '.clinerules', 'hooks', 'PreToolUse'),
-    clinePostToolUseHook: path.join(root, '.clinerules', 'hooks', 'PostToolUse'),
-    clineTaskCancelHook: path.join(root, '.clinerules', 'hooks', 'TaskCancel'),
+    clinePreToolUseHook: path.join(root, '.clinerules', 'hooks', `PreToolUse${clineExt}`),
+    clinePostToolUseHook: path.join(root, '.clinerules', 'hooks', `PostToolUse${clineExt}`),
+    clineTaskCancelHook: path.join(root, '.clinerules', 'hooks', `TaskCancel${clineExt}`),
     claudeMd: path.join(root, 'CLAUDE.md'),
     agentsMd: path.join(root, 'AGENTS.md'),
     cursorRules: path.join(root, '.cursor', 'rules', 'marrow.mdc'),
@@ -1515,10 +1639,29 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
     marrowDir: path.join(root, '.marrow'),
     passiveRuntime: path.join(root, '.marrow', 'passive-runtime.mjs'),
     passiveEnv: path.join(root, '.marrow', 'env.example'),
-    openclawJson: findUp(root, ['openclaw.json'], 4) || path.join(home, '.openclaw', 'openclaw.json'),
+    openclawHome,
+    openclawJson: openclawProjectJson || path.join(openclawHome, 'openclaw.json'),
     hermesHome: hermesPaths(home, env).home,
     hermesConfig: hermesPaths(home, env).config,
     hermesEnv: hermesPaths(home, env).env,
+    piMcp: piProject
+      ? path.join(root, '.pi', 'mcp.json')
+      : path.join(home, '.pi', 'agent', 'mcp.json'),
+    vscodeMcp: path.join(root, '.vscode', 'mcp.json'),
+    copilotInstructions: path.join(root, '.github', 'copilot-instructions.md'),
+    opencodeJson: opencodeProject
+      ? path.join(root, 'opencode.json')
+      : path.join(home, '.config', 'opencode', 'opencode.json'),
+    rooMcp: path.join(root, '.roo', 'mcp.json'),
+    rooRules: path.join(root, '.roorules'),
+    kiloMcp: path.join(root, '.kilocode', 'mcp.json'),
+    kiloRules: path.join(root, '.kilocoderules'),
+    zedSettings: zedProject
+      ? path.join(root, '.zed', 'settings.json')
+      : path.join(home, '.config', 'zed', 'settings.json'),
+    continueMcp: continueProject
+      ? path.join(root, '.continue', 'mcpServers', 'marrow.yaml')
+      : path.join(home, '.continue', 'mcpServers', 'marrow.yaml'),
   };
   const homeHarnesses = detectHomeHarnesses(home, env);
   const codexProject = codexDirectoryIsOwnerConfigured(path.join(root, '.codex'));
@@ -1528,6 +1671,16 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
   const antigravityCli = detectAntigravityCli(root, home, env);
   const antigravityIde = homeHarnesses['antigravity-ide'] === true;
   const antigravity = antigravityCli || antigravityIde;
+  const pi = piProject || exists(path.join(root, '.pi')) || homeHarnesses.pi === true;
+  // VS Code / GitHub Copilot: workspace signal only (never trigger globally from `code` on PATH).
+  const vscode = exists(path.join(root, '.vscode')) || exists(paths.copilotInstructions);
+  const opencode = opencodeProject || exists(path.join(root, 'opencode.json')) || homeHarnesses.opencode === true;
+  const rooProject = exists(path.join(root, '.roo')) || exists(paths.rooRules);
+  const rooCode = rooProject || homeHarnesses['roo-code'] === true;
+  const kiloProject = exists(path.join(root, '.kilocode')) || exists(paths.kiloRules);
+  const kiloCode = kiloProject || homeHarnesses['kilo-code'] === true;
+  const zed = zedProject || exists(path.join(root, '.zed')) || homeHarnesses.zed === true;
+  const continueDev = continueProject || exists(path.join(root, '.continue')) || homeHarnesses.continue === true;
   // Claude Code is detected from the project (CLAUDE.md, .claude/settings.json) or, for a repo
   // that has neither yet, from the user's installation: ~/.claude/, ~/.claude.json or `claude`
   // on PATH. Either way the project gets .claude/settings.json.
@@ -1541,6 +1694,8 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
     root,
     home,
     rootIsHome,
+    platform: effectivePlatform,
+    windowsNodePath,
     paths,
     node: exists(paths.packageJson),
     python: exists(paths.pyproject) || exists(paths.requirements) || exists(paths.setupPy),
@@ -1558,16 +1713,34 @@ function detectEnvironment(cwd = process.cwd(), env = process.env, options = {})
     antigravityCli,
     antigravityIde,
     grok: exists(path.join(home, '.grok')) || exists(path.join(root, '.grok')),
-    // True on native Windows: Grok may be present, but its native hooks are neither written nor counted (F-2G).
-    grokHooksSkipped: process.platform === 'win32' || options?.platform === 'win32',
-    // True on native Windows: no host's Windows hook shell is proven fail-closed, so no native hooks are written (F-2c).
-    windowsHooksSkipped: process.platform === 'win32' || options?.platform === 'win32',
+    // True only when native Windows hooks cannot be written safely (e.g. unsafe node.exe path).
+    grokHooksSkipped: windowsHooksUnavailable,
+    windowsHooksSkipped: windowsHooksUnavailable,
     codexProject,
     codex: codexProject || codexHooksCarryMarrow(paths.codexHooks) || homeHarnesses.codex === true || (!antigravity && agentsMdHasOwnerContent(paths.agentsMd)),
     hermes: homeHarnesses.hermes === true,
+    hermesHomeExists: exists(paths.hermesHome),
     hermesConfig: exists(paths.hermesConfig),
-    mcpConfig: exists(paths.mcpJson) || exists(paths.cursorMcp) || exists(paths.claudeSettings) || (antigravityCli && exists(paths.antigravityMcp)) || (antigravityIde && exists(paths.antigravityIdeMcp)),
-    openclaw: exists(paths.openclawJson) || Boolean(env.OPENCLAW_HOME || env.OPENCLAW_AGENT_ID),
+    mcpConfig: exists(paths.mcpJson) || exists(paths.cursorMcp) || exists(paths.claudeSettings)
+      || (antigravityCli && exists(paths.antigravityMcp)) || (antigravityIde && exists(paths.antigravityIdeMcp))
+      || exists(paths.vscodeMcp) || exists(paths.rooMcp) || exists(paths.kiloMcp)
+      || (pi && exists(paths.piMcp)) || (opencode && exists(paths.opencodeJson))
+      || (zed && exists(paths.zedSettings)) || (continueDev && exists(paths.continueMcp)),
+    openclawProject: Boolean(openclawProjectJson),
+    openclaw: Boolean(openclawProjectJson) || homeHarnesses.openclaw === true,
+    piProject,
+    pi,
+    vscode,
+    opencodeProject,
+    opencode,
+    rooProject,
+    rooCode,
+    kiloProject,
+    kiloCode,
+    zedProject,
+    zed,
+    continueProject,
+    continueDev,
   };
 }
 
@@ -1589,6 +1762,20 @@ const MARROW_MANAGED_ROOT_FILES = Object.freeze([
   path.join('.clinerules', 'hooks', 'PreToolUse'),
   path.join('.clinerules', 'hooks', 'PostToolUse'),
   path.join('.clinerules', 'hooks', 'TaskCancel'),
+  path.join('.clinerules', 'hooks', 'PreToolUse.ps1'),
+  path.join('.clinerules', 'hooks', 'PostToolUse.ps1'),
+  path.join('.clinerules', 'hooks', 'TaskCancel.ps1'),
+  'openclaw.json',
+  path.join('.pi', 'mcp.json'),
+  path.join('.vscode', 'mcp.json'),
+  path.join('.github', 'copilot-instructions.md'),
+  'opencode.json',
+  path.join('.roo', 'mcp.json'),
+  '.roorules',
+  path.join('.kilocode', 'mcp.json'),
+  '.kilocoderules',
+  path.join('.zed', 'settings.json'),
+  path.join('.continue', 'mcpServers', 'marrow.yaml'),
   path.join('.marrow', 'passive-runtime.mjs'),
 ]);
 const MARROW_MANAGED_TEXT_RE = /@getmarrow\/mcp|marrow-mcp|<!-- marrow:passive-start -->/;
@@ -2727,7 +2914,55 @@ exit 0
 `;
 }
 
-function clineHookContract(detection) {
+function clineHookContract(detection, options = {}) {
+  const platform = options.platform || detection?.platform || process.platform;
+  if (platform === 'win32') {
+    const version = compatibleMcpTargetVersion(options.mcpTargetVersion)
+      ? options.mcpTargetVersion
+      : MCP_ADAPTER_VERSION;
+    const cfg = runtimeConfig(version, options.mcpIntegrity ? { integrity: options.mcpIntegrity } : {});
+    const digest = launcherDigest(windowsLauncherText(cfg));
+    const nodePath = options.windowsNodePath || detection?.windowsNodePath || resolveWindowsNodePath();
+    const winLauncher = launcherPath(detection?.home || os.homedir(), digest);
+    const preContent = nodePath
+      ? clineWindowsPreToolUseScript({ version, nodePath, launcherPath: winLauncher, digest })
+      : '';
+    const postContent = nodePath
+      ? clineWindowsTelemetryScript({ version, sub: 'cline-hook', nodePath, launcherPath: winLauncher, digest })
+      : '';
+    const cancelContent = nodePath
+      ? clineWindowsTelemetryScript({ version, sub: 'cline-session-hook', nodePath, launcherPath: winLauncher, digest })
+      : '';
+    return [
+      {
+        stage: 'pre_action',
+        path: detection.paths.clinePreToolUseHook,
+        label: 'Cline PreToolUse native hook',
+        content: preContent,
+        source: preContent,
+        legacyContent: null,
+        powershell: true,
+      },
+      {
+        stage: 'action_result',
+        path: detection.paths.clinePostToolUseHook,
+        label: 'Cline PostToolUse native hook',
+        content: postContent,
+        source: postContent,
+        legacyContent: null,
+        powershell: true,
+      },
+      {
+        stage: 'cancel_closeout',
+        path: detection.paths.clineTaskCancelHook,
+        label: 'Cline TaskCancel native hook',
+        content: cancelContent,
+        source: cancelContent,
+        legacyContent: null,
+        powershell: true,
+      },
+    ];
+  }
   return [
     {
       stage: 'pre_action',
@@ -2756,26 +2991,30 @@ function clineHookContract(detection) {
   ];
 }
 
-function exactExecutableFile(filePath, content) {
+function exactExecutableFile(filePath, content, options = {}) {
+  const platform = options.platform || process.platform;
   try {
     const stat = fs.lstatSync(filePath);
-    return stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o111) !== 0 && safeRead(filePath) === content;
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    if (platform !== 'win32' && !String(filePath).endsWith('.ps1') && (stat.mode & 0o111) === 0) return false;
+    return safeRead(filePath) === content;
   } catch {
     return false;
   }
 }
 
-function clineNativeHookFingerprint(detection) {
-  const hooks = clineHookContract(detection).map((hook) => ({
+function clineNativeHookFingerprint(detection, options = {}) {
+  const platform = options.platform || detection?.platform || process.platform;
+  const hooks = clineHookContract(detection, options).map((hook) => ({
     stage: hook.stage,
-    configured: exactExecutableFile(hook.path, hook.content),
-    content_sha256: exactExecutableFile(hook.path, hook.content)
+    configured: exactExecutableFile(hook.path, hook.content, { platform }),
+    content_sha256: exactExecutableFile(hook.path, hook.content, { platform })
       ? crypto.createHash('sha256').update(hook.content).digest('hex')
       : null,
   }));
   return crypto.createHash('sha256').update(JSON.stringify({
     schema: 'marrow-cline-native-hooks.v1',
-    adapter_version: MCP_ADAPTER_VERSION,
+    adapter_version: options.mcpTargetVersion || MCP_ADAPTER_VERSION,
     task_complete_support: 'coming_soon_not_configured',
     hooks,
   })).digest('hex');
@@ -2844,8 +3083,10 @@ function activationProfile(detection, plan, changes, client) {
       timeout: CODEX_SESSION_TIMEOUT_SECONDS,
     })) observedHooks.push('outcome_closure');
   } else if (client === 'cline') {
-    for (const hook of clineHookContract(detection)) {
-      if (exactExecutableFile(hook.path, targetCommand(hook.content))) observedHooks.push(hook.stage);
+    const clinePlatform = detection.platform || process.platform;
+    for (const hook of clineHookContract(detection, { platform: clinePlatform, mcpTargetVersion })) {
+      const expectedContent = hook.powershell ? hook.content : targetCommand(hook.content);
+      if (exactExecutableFile(hook.path, expectedContent, { platform: clinePlatform })) observedHooks.push(hook.stage);
     }
   } else if (client === 'windsurf') {
     if (WINDSURF_PRE_EVENTS.every((event) => exactWindsurfHookConfigured(
@@ -2919,12 +3160,36 @@ function activationProfile(detection, plan, changes, client) {
       if (!observedHooks.includes(hook)) observedHooks.push(hook);
     }
   }
-  const mcpConfigs = [detection.paths.mcpJson, detection.paths.cursorMcp, detection.paths.antigravityMcp, detection.paths.antigravityIdeMcp]
-    .filter(Boolean)
-    .map((filePath) => safeJsonObject(filePath));
-  if (capabilityLevel === 'mcp' && mcpConfigs.some((config) => (
+  const mcpConfigs = [
+    detection.paths.mcpJson,
+    detection.paths.cursorMcp,
+    detection.paths.antigravityMcp,
+    detection.paths.antigravityIdeMcp,
+    detection.paths.openclawJson,
+    detection.paths.piMcp,
+    detection.paths.rooMcp,
+    detection.paths.kiloMcp,
+  ].filter(Boolean).map((filePath) => safeJsonObject(filePath));
+  const vscodeCfg = detection.paths.vscodeMcp ? safeJsonObject(detection.paths.vscodeMcp) : null;
+  const opencodeCfg = detection.paths.opencodeJson ? safeJsonObject(detection.paths.opencodeJson) : null;
+  const zedCfg = detection.paths.zedSettings ? safeJsonObject(detection.paths.zedSettings) : null;
+  const continueYaml = detection.paths.continueMcp ? safeRead(detection.paths.continueMcp) : '';
+  const hasMcpServerConfigured = mcpConfigs.some((config) => (
     mcpServerLaunchVersion(config?.mcpServers?.marrow) === mcpTargetVersion
-  ))) observedHooks.push('mcp_tool_calls');
+  ))
+    || mcpServerLaunchVersion(vscodeCfg?.servers?.marrow) === mcpTargetVersion
+    || (Array.isArray(opencodeCfg?.mcp?.marrow?.command)
+      && mcpServerLaunchVersion({
+        command: opencodeCfg.mcp.marrow.command[0],
+        args: opencodeCfg.mcp.marrow.command.slice(1),
+      }) === mcpTargetVersion)
+    || (zedCfg?.context_servers?.marrow?.command
+      && mcpServerLaunchVersion({
+        command: zedCfg.context_servers.marrow.command.path,
+        args: zedCfg.context_servers.marrow.command.args,
+      }) === mcpTargetVersion)
+    || (isMarrowContinueYaml(continueYaml) && continueYaml.includes(`--package=@getmarrow/mcp@${mcpTargetVersion}`));
+  if (capabilityLevel === 'mcp' && hasMcpServerConfigured) observedHooks.push('mcp_tool_calls');
   const fingerprintMaterial = changes
     .filter((change) => change.applied || change.already_present)
     .map((change) => `${change.label}:${crypto.createHash('sha256').update(safeRead(change.path)).digest('hex')}`)
@@ -2933,7 +3198,7 @@ function activationProfile(detection, plan, changes, client) {
   const configFingerprint = capabilityLevel === 'native_hooks'
     ? client === 'codex' ? codexNativeHookFingerprint(codexSettings)
       : client === 'cursor' || client === 'composer' ? cursorNativeHookFingerprint(cursorSettings, { hostApprovals })
-      : client === 'cline' ? clineNativeHookFingerprint(detection)
+      : client === 'cline' ? clineNativeHookFingerprint(detection, { platform: detection.platform || process.platform, mcpTargetVersion })
       : client === 'windsurf' ? windsurfNativeHookFingerprint(windsurfSettings)
       : client === 'gemini' ? geminiNativeHookFingerprint(geminiSettings, { hostApprovals })
       : client === 'antigravity' ? antigravityNativeHookFingerprint(antigravitySettings)
@@ -3361,6 +3626,66 @@ function upsertMcpServerConfig(filePath, options = {}) {
   return JSON.stringify(config, null, 2) + '\n';
 }
 
+function buildMcpLaunchAndEnv(filePath, existingEnv, options = {}) {
+  const configuredBaseUrl = String(options.baseUrl || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL;
+  const agentId = String(options.agentId || '').trim();
+  const existingProfile = resolveToolProfile(existingEnv?.MARROW_TOOL_PROFILE).configured_profile;
+  const requestedProfile = resolveToolProfile(options.toolProfile).configured_profile;
+  const configuredProfile = requestedProfile === 'unset' ? existingProfile : requestedProfile;
+  const env = { MARROW_BASE_URL: configuredBaseUrl };
+  if (agentId) env.MARROW_FLEET_AGENT_ID = agentId;
+  if (configuredProfile !== 'unset') env.MARROW_TOOL_PROFILE = configuredProfile;
+  if (options.defaultClient) env.MARROW_CLIENT = options.defaultClient;
+  const SAFE_MCP_ENV_KEYS = new Set([
+    'MARROW_CLIENT',
+    'MARROW_PASSIVE_TOKEN_USAGE',
+    'MARROW_PASSIVE_VALUE_REPORT',
+    'MARROW_VALUE_REPORT_PERIOD',
+    'MARROW_AGENT_RUNTIME',
+    'MARROW_WORKFLOW_GATE',
+    'MARROW_REQUIRE_OUTCOME_CLOSURE',
+    'MARROW_PASSIVE_BRIEF',
+  ]);
+  if (existingEnv && typeof existingEnv === 'object' && !Array.isArray(existingEnv)) {
+    for (const [key, value] of Object.entries(existingEnv)) {
+      if (typeof value !== 'string') continue;
+      const upper = key.toUpperCase();
+      if (upper === 'MARROW_API_KEY' || upper === 'MARROW_KEY') continue;
+      if (SAFE_MCP_ENV_KEYS.has(key)) env[key] = value;
+    }
+  }
+  const serverVersion = compatibleMcpTargetVersion(options.mcpVersion) ? options.mcpVersion : MCP_ADAPTER_VERSION;
+  const launch = mcpServerLaunch(serverVersion, {
+    platform: options.hookPlatform || process.platform,
+    ...(options.mcpIntegrity && serverVersion === options.mcpVersion ? { integrity: options.mcpIntegrity } : {}),
+  });
+  return { launch, env, serverVersion };
+}
+
+function upsertVscodeMcpConfig(filePath, options = {}) {
+  const config = parseJsonObject(filePath);
+  const existingEnv = config?.servers?.marrow?.env;
+  const { launch, env } = buildMcpLaunchAndEnv(filePath, existingEnv, { ...options, defaultClient: 'vscode' });
+  const next = upsertVscodeMcpObject(config, { launch, env });
+  return JSON.stringify(next, null, 2) + '\n';
+}
+
+function upsertOpenCodeMcpConfig(filePath, options = {}) {
+  const config = parseJsonObject(filePath);
+  const existingEnv = config?.mcp?.marrow?.environment;
+  const { launch, env } = buildMcpLaunchAndEnv(filePath, existingEnv, { ...options, defaultClient: 'opencode' });
+  const next = upsertOpenCodeMcpObject(config, { launch, env });
+  return JSON.stringify(next, null, 2) + '\n';
+}
+
+function planZedSettingsWrite(beforeText, filePath, options = {}) {
+  const { launch, env } = buildMcpLaunchAndEnv(filePath, null, { ...options, defaultClient: 'zed' });
+  return {
+    plan: planZedContextServersConfig(beforeText, { launch, env }),
+    manualBlock: zedManualBlock({ launch, env }),
+  };
+}
+
 const MANAGED_ROOTS_FILE = 'managed-roots.json';
 const MANAGED_ROOTS_SCHEMA = 'marrow-managed-roots.v1';
 const MAX_MANAGED_ROOTS = 200;
@@ -3670,7 +3995,14 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
       || (entry.client === 'gemini' && detection.gemini)
       || (entry.client === 'antigravity' && detection.antigravity)
       || (entry.client === 'grok' && detection.grok)
-      || (entry.client === 'codex' && detection.codex);
+      || (entry.client === 'codex' && detection.codex)
+      || (entry.client === 'pi' && detection.pi)
+      || (entry.client === 'vscode' && detection.vscode)
+      || (entry.client === 'opencode' && detection.opencode)
+      || (entry.client === 'roo-code' && detection.rooCode)
+      || (entry.client === 'kilo-code' && detection.kiloCode)
+      || (entry.client === 'zed' && detection.zed)
+      || (entry.client === 'continue' && detection.continueDev);
     const codexSettings = entry.client === 'codex' ? safeJsonObject(detection.paths.codexHooks) : null;
     const codexConfigured = Boolean(codexSettings
       && exactHookConfigured(codexSettings, 'UserPromptSubmit', CODEX_CONTEXT_HOOK_COMMAND)
@@ -3694,8 +4026,9 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
       && exactCursorHookConfigured(cursorSettings, 'stop', CURSOR_SESSION_END_HOOK_COMMAND, undefined, {
         timeout: CODEX_SESSION_TIMEOUT_SECONDS,
       }));
+    const clinePlatform = detection.platform || process.platform;
     const clineConfigured = entry.client === 'cline'
-      && clineHookContract(detection).every((hook) => exactExecutableFile(hook.path, hook.content));
+      && clineHookContract(detection, { platform: clinePlatform }).every((hook) => exactExecutableFile(hook.path, hook.content, { platform: clinePlatform }));
     const windsurfSettings = entry.client === 'windsurf' ? safeJsonObject(detection.paths.windsurfHooks) : null;
     const windsurfConfigured = Boolean(windsurfSettings
       && WINDSURF_PRE_EVENTS.every((event) => exactWindsurfHookConfigured(
@@ -3734,7 +4067,7 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
       && !antigravityCliDetected
       && safeJsonObject(detection.paths.antigravityIdeMcp)?.mcpServers?.marrow,
     );
-    const antigravityConfigured = antigravityIdeConfigured || (!detection.windowsHooksSkipped && Boolean(antigravitySettings
+    const antigravityConfigured = antigravityIdeConfigured || (!windowsHookWriteSkipped(detection, 'antigravity') && Boolean(antigravitySettings
       && !antigravityHooksExplicitlyDisabled(antigravitySettings)
       && exactAntigravityGroupedHookConfigured(
         antigravitySettings.marrow, 'PreToolUse', ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS,
@@ -3776,7 +4109,7 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
             : entry.client === 'cline' ? detection.cline
             : entry.client === 'windsurf' ? detection.windsurf
             : entry.client === 'gemini' ? detection.gemini
-            : entry.client === 'antigravity' ? antigravityCliDetected && !detection.windowsHooksSkipped
+            : entry.client === 'antigravity' ? antigravityCliDetected && !windowsHookWriteSkipped(detection, 'antigravity')
             : entry.client === 'grok' ? detection.grok
             : false,
         ),
@@ -3847,7 +4180,7 @@ function sdkUseDetected(detection) {
 
 // Hosts that read AGENTS.md. Claude Code reads CLAUDE.md and Cursor gets its own rule file, so
 // a project with only those gets no AGENTS.md unless it already holds Marrow's block.
-const AGENTS_MD_READERS = Object.freeze(['codex', 'windsurf', 'gemini', 'antigravity', 'cline', 'grok', 'hermes', 'openclaw']);
+const AGENTS_MD_READERS = Object.freeze(['codex', 'windsurf', 'gemini', 'antigravity', 'cline', 'grok', 'hermes', 'openclaw', 'pi', 'opencode']);
 
 function agentsMdWanted(detection) {
   if (AGENTS_MD_READERS.some((name) => detection[name])) return true;
@@ -3906,13 +4239,25 @@ function buildPlan(detection, options) {
   const mcpTargetVersion = executableMcpTarget(options).version;
   // Hooks always start the verified local MCP runtime for this exact version, never npx: when
   // that copy is missing or changed, a pre-action hook holds the call until a repair installs it.
-  const hookPlatform = options.hookPlatform || process.platform;
+  const hookPlatform = options.hookPlatform || detection.platform || process.platform;
   const mcpTargetIntegrity = executableMcpTarget(options).integrity;
+  const windowsNodePath = hookPlatform === 'win32'
+    ? (detection.windowsNodePath || resolveWindowsNodePath({ windowsNodePath: options.windowsNodePath }))
+    : null;
+  const windowsShimsNeeded = [];
+  const registerWindowsShim = (kind, sub) => {
+    if (hookPlatform !== 'win32' || !windowsNodePath) return;
+    if (!windowsShimsNeeded.some((entry) => entry.kind === kind && entry.sub === sub)) {
+      windowsShimsNeeded.push({ kind, sub });
+    }
+  };
+  let windowsLauncherNeeded = false;
   // A Marrow command already in the file with the same configuration is kept byte for byte.
   const localize = (text, filePath) => localizeHookSettingsText(text, mcpTargetVersion, {
     platform: hookPlatform,
     integrity: mcpTargetIntegrity,
     previousText: filePath ? safeRead(filePath) : null,
+    nodePath: windowsNodePath,
   });
   const retarget = (value) => retargetMcpPackageSpec(value, mcpTargetVersion);
   // The host-approval hook layout only for an MCP that answers those hooks.
@@ -3921,6 +4266,8 @@ function buildPlan(detection, options) {
     ? sdkUseDetected(detection) ? 'both' : 'mcp'
     : options.mode;
   const writes = [];
+  const isWithin = (dirPath, filePath) => Boolean(dirPath && filePath)
+    && path.resolve(filePath).startsWith(`${path.resolve(dirPath)}${path.sep}`);
 
   if (mode === 'sdk' || mode === 'both') {
     writes.push({
@@ -3940,6 +4287,7 @@ function buildPlan(detection, options) {
 
   if (mode === 'mcp' || mode === 'both') {
     if (detection.claudeCode && options.skipClaudeSettings !== true && !windowsHookWriteSkipped(detection, 'claude-code')) {
+      if (hookPlatform === 'win32' && windowsNodePath) windowsLauncherNeeded = true;
       writes.push({
         type: 'json-transform',
         path: detection.paths.claudeSettings,
@@ -3948,6 +4296,7 @@ function buildPlan(detection, options) {
       });
     }
     if (detection.codex && !windowsHookWriteSkipped(detection, 'codex')) {
+      if (hookPlatform === 'win32' && windowsNodePath) windowsLauncherNeeded = true;
       writes.push({
         type: 'json-transform',
         path: detection.paths.codexHooks,
@@ -3956,20 +4305,34 @@ function buildPlan(detection, options) {
       });
     }
     if (detection.cline && !windowsHookWriteSkipped(detection, 'cline')) {
-      for (const hook of clineHookContract(detection)) {
+      if (hookPlatform === 'win32' && windowsNodePath) windowsLauncherNeeded = true;
+      for (const hook of clineHookContract(detection, {
+        platform: hookPlatform,
+        mcpTargetVersion,
+        mcpIntegrity: mcpTargetIntegrity,
+        windowsNodePath,
+      })) {
         writes.push({
           type: 'owned-executable',
           path: hook.path,
           label: hook.label,
-          content: localizeHookScriptText(retarget(hook.source), mcpTargetVersion, { integrity: mcpTargetIntegrity }),
+          content: hook.powershell
+            ? hook.content
+            : localizeHookScriptText(retarget(hook.source), mcpTargetVersion, { integrity: mcpTargetIntegrity }),
           // The npx script 0.1.68 and earlier wrote is Marrow's too, and is rewritten.
-          legacyContent: retarget(hook.legacyContent),
-          mode: 0o755,
+          legacyContent: hook.legacyContent ? retarget(hook.legacyContent) : null,
+          ...(hook.powershell ? {} : { mode: 0o755 }),
           conflict_fix: 'Move or remove the existing owner-managed Cline hook after owner review, then run npx @getmarrow/install --repair.',
         });
       }
     }
     if (detection.windsurf && !windowsHookWriteSkipped(detection, 'windsurf')) {
+      if (hookPlatform === 'win32' && windowsNodePath) {
+        windowsLauncherNeeded = true;
+        registerWindowsShim('windsurf-pre', 'windsurf-pre-action-hook');
+        registerWindowsShim('windsurf-telemetry', 'windsurf-hook');
+        registerWindowsShim('windsurf-telemetry', 'windsurf-session-hook');
+      }
       writes.push({
         type: 'json-transform',
         path: detection.paths.windsurfHooks,
@@ -3978,6 +4341,17 @@ function buildPlan(detection, options) {
       });
     }
     if (detection.gemini && !windowsHookWriteSkipped(detection, 'gemini')) {
+      if (hookPlatform === 'win32' && windowsNodePath) {
+        windowsLauncherNeeded = true;
+        if (hostApprovals) {
+          registerWindowsShim('gemini-pre-guard', 'gemini-pre-action-hook');
+          registerWindowsShim('gemini-context-guard', 'gemini-context-hook');
+        } else {
+          registerWindowsShim('gemini-pre', 'gemini-pre-action-hook');
+        }
+        registerWindowsShim('gemini-telemetry', 'gemini-hook');
+        registerWindowsShim('gemini-telemetry', 'gemini-session-hook');
+      }
       writes.push({
         type: 'json-transform',
         path: detection.paths.geminiSettings,
@@ -3986,7 +4360,8 @@ function buildPlan(detection, options) {
       });
     }
     if (detection.antigravityCli ?? detection.antigravity) {
-      if (!detection.windowsHooksSkipped && (!detection.rootIsHome || options.skipHomeConfigs !== true)) {
+      if (!windowsHookWriteSkipped(detection, 'antigravity') && (!detection.rootIsHome || options.skipHomeConfigs !== true)) {
+        if (hookPlatform === 'win32' && windowsNodePath) windowsLauncherNeeded = true;
         writes.push({
           type: 'json-transform',
           path: detection.paths.antigravityHooks,
@@ -3997,7 +4372,7 @@ function buildPlan(detection, options) {
         });
       }
       if (options.maintenance !== true) {
-        const antigravityMcpInRoot = detection.paths.antigravityMcp.startsWith(`${path.resolve(detection.root)}${path.sep}`);
+        const antigravityMcpInRoot = isWithin(detection.root, detection.paths.antigravityMcp);
         if (antigravityMcpInRoot || options.skipHomeConfigs !== true) {
           writes.push(mcpConfigWrite(detection.paths.antigravityMcp, 'Antigravity MCP server config', {
             root: antigravityMcpInRoot ? detection.root : detection.home,
@@ -4013,6 +4388,10 @@ function buildPlan(detection, options) {
       }));
     }
     if (detection.grok && options.skipHomeConfigs !== true && !grokHooksSkipped(detection)) {
+      if (hookPlatform === 'win32' && windowsNodePath) {
+        windowsLauncherNeeded = true;
+        registerWindowsShim('grok-pre-guard', 'grok-pre-action-hook');
+      }
       writes.push({
         type: 'managed-json-transform',
         path: detection.paths.grokHooks,
@@ -4026,11 +4405,13 @@ function buildPlan(detection, options) {
     writes.push(mcpConfigWrite(detection.paths.mcpJson, 'Project MCP server config'));
     // The owner's Hermes config changes only on an explicit install or update, never from the
     // controller's background maintenance pass or sibling managed-root passes.
-    if (detection.hermesConfig && options.maintenance !== true && options.skipHomeConfigs !== true && hermesTargetIsSafe(detection)) {
+    // When $HERMES_HOME exists without config.yaml, initialize a minimal safe 0600 config.yaml.
+    if ((detection.hermesConfig || detection.hermesHomeExists) && options.maintenance !== true && options.skipHomeConfigs !== true && hermesTargetIsSafe(detection)) {
       writes.push({
         type: 'yaml-transform',
         path: detection.paths.hermesConfig,
         root: detection.paths.hermesHome,
+        ...(detection.hermesConfig ? {} : { mode: 0o600 }),
         label: HERMES_WRITE_LABEL,
         transform: (before) => planHermesMcpConfig(before, {
           mcpPackageSpec: `@getmarrow/mcp@${mcpTargetVersion}`,
@@ -4039,8 +4420,121 @@ function buildPlan(detection, options) {
         conflict_fix: (reason) => `Marrow left ${detection.paths.hermesConfig} unchanged because it could not be edited safely (${reason}). Add this block under mcp_servers by hand, then restart Hermes:\n${hermesManualBlock({ mcpPackageSpec: `@getmarrow/mcp@${mcpTargetVersion}`, keyReference: hermesEnvHasKey(detection.paths.hermesEnv) })}`,
       });
     }
+    if (detection.openclaw && detection.paths.openclawJson) {
+      const openclawInRoot = isWithin(detection.root, detection.paths.openclawJson);
+      const openclawInHome = isWithin(detection.home, detection.paths.openclawJson);
+      const openclawRoot = openclawInRoot
+        ? detection.root
+        : openclawInHome
+          ? detection.home
+          : (detection.paths.openclawHome && exists(detection.paths.openclawHome) ? detection.paths.openclawHome : null);
+      if (openclawRoot && (openclawInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true))) {
+        writes.push(mcpConfigWrite(detection.paths.openclawJson, 'OpenClaw MCP server config', {
+          root: openclawRoot,
+          ...(openclawInRoot ? {} : { mode: 0o600 }),
+        }));
+      }
+    }
+    if (detection.pi && detection.paths.piMcp) {
+      const piInRoot = isWithin(detection.root, detection.paths.piMcp);
+      if (piInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true)) {
+        writes.push(mcpConfigWrite(detection.paths.piMcp, 'Pi MCP server config', {
+          root: piInRoot ? detection.root : detection.home,
+          ...(piInRoot ? {} : { mode: 0o600 }),
+        }));
+      }
+    }
+    if (detection.vscode && detection.paths.vscodeMcp) {
+      writes.push({
+        type: 'json-transform',
+        path: detection.paths.vscodeMcp,
+        label: 'VS Code MCP server config',
+        transform: (filePath) => retarget(upsertVscodeMcpConfig(filePath, {
+          ...mcpConfigOptions,
+          mcpVersion: mcpTargetVersion,
+          mcpIntegrity: mcpTargetIntegrity,
+          hookPlatform,
+        })),
+      });
+    }
+    if (detection.opencode && detection.paths.opencodeJson) {
+      const opencodeInRoot = isWithin(detection.root, detection.paths.opencodeJson);
+      if (opencodeInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true)) {
+        writes.push({
+          type: 'json-transform',
+          path: detection.paths.opencodeJson,
+          root: opencodeInRoot ? detection.root : detection.home,
+          ...(opencodeInRoot ? {} : { mode: 0o600 }),
+          label: 'OpenCode MCP server config',
+          transform: (filePath) => retarget(upsertOpenCodeMcpConfig(filePath, {
+            ...mcpConfigOptions,
+            mcpVersion: mcpTargetVersion,
+            mcpIntegrity: mcpTargetIntegrity,
+            hookPlatform,
+          })),
+        });
+      }
+    }
+    if (detection.rooCode && detection.paths.rooMcp) {
+      writes.push(mcpConfigWrite(detection.paths.rooMcp, 'Roo Code MCP server config'));
+    }
+    if (detection.kiloCode && detection.paths.kiloMcp) {
+      writes.push(mcpConfigWrite(detection.paths.kiloMcp, 'Kilo Code MCP server config'));
+    }
+    if (detection.zed && detection.paths.zedSettings) {
+      const zedInRoot = isWithin(detection.root, detection.paths.zedSettings);
+      if (zedInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true)) {
+        writes.push({
+          type: 'jsonc-transform',
+          path: detection.paths.zedSettings,
+          root: zedInRoot ? detection.root : detection.home,
+          ...(zedInRoot ? {} : { mode: 0o600 }),
+          label: 'Zed MCP context server config',
+          transform: (before) => planZedSettingsWrite(before, detection.paths.zedSettings, {
+            ...mcpConfigOptions,
+            mcpVersion: mcpTargetVersion,
+            mcpIntegrity: mcpTargetIntegrity,
+            hookPlatform,
+          }).plan,
+          conflict_fix: (reason) => {
+            const { manualBlock } = planZedSettingsWrite('', detection.paths.zedSettings, {
+              ...mcpConfigOptions,
+              mcpVersion: mcpTargetVersion,
+              mcpIntegrity: mcpTargetIntegrity,
+              hookPlatform,
+            });
+            return `Marrow left ${detection.paths.zedSettings} unchanged because it could not be parsed safely (${reason}). Add this block to your Zed settings by hand, then restart Zed:\n${manualBlock}`;
+          },
+        });
+      }
+    }
+    if (detection.continueDev && detection.paths.continueMcp) {
+      const continueInRoot = isWithin(detection.root, detection.paths.continueMcp);
+      if (continueInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true)) {
+        const continueContent = continueMcpYaml({
+          version: mcpTargetVersion,
+          baseUrl,
+          agentId,
+          toolProfile: resolveToolProfile(options.toolProfile).configured_profile,
+        });
+        writes.push({
+          type: 'owned-yaml',
+          path: detection.paths.continueMcp,
+          root: continueInRoot ? detection.root : detection.home,
+          ...(continueInRoot ? {} : { mode: 0o600 }),
+          label: 'Continue.dev MCP server config',
+          content: continueContent,
+          isManaged: isMarrowContinueYaml,
+          conflict_fix: `Marrow left ${detection.paths.continueMcp} unchanged because it appears customized. Preserve or move it after review, then run npx @getmarrow/install --repair.`,
+        });
+      }
+    }
     if (detection.cursor) {
       if (!windowsHookWriteSkipped(detection, 'cursor')) {
+        if (hookPlatform === 'win32' && windowsNodePath) {
+          windowsLauncherNeeded = true;
+          if (hostApprovals) registerWindowsShim('cursor-mcp-guard', 'cursor-pre-action-hook');
+        }
         writes.push({
           type: 'json-transform',
           path: detection.paths.cursorHooks,
@@ -4082,8 +4576,37 @@ function buildPlan(detection, options) {
     });
   }
 
-  // Native Windows (F-2G, F-2c): the Grok and hook-host writes above are not planned; say so, and
-  // never call those hosts configured.
+  if ((detection.vscode || marrowManagedBlockInText(safeRead(detection.paths.copilotInstructions)))
+    && (mode === 'md' || mode === 'both' || mode === 'mcp')) {
+    writes.push({
+      type: 'md-block',
+      path: detection.paths.copilotInstructions,
+      label: 'GitHub Copilot instructions',
+      block: retarget(passiveInstructions({ hostApprovals })),
+    });
+  }
+
+  if ((detection.rooCode || marrowManagedBlockInText(safeRead(detection.paths.rooRules)))
+    && (mode === 'md' || mode === 'both' || mode === 'mcp')) {
+    writes.push({
+      type: 'md-block',
+      path: detection.paths.rooRules,
+      label: 'Roo Code instructions',
+      block: retarget(passiveInstructions({ hostApprovals })),
+    });
+  }
+
+  if ((detection.kiloCode || marrowManagedBlockInText(safeRead(detection.paths.kiloRules)))
+    && (mode === 'md' || mode === 'both' || mode === 'mcp')) {
+    writes.push({
+      type: 'md-block',
+      path: detection.paths.kiloRules,
+      label: 'Kilo Code instructions',
+      block: retarget(passiveInstructions({ hostApprovals })),
+    });
+  }
+
+  // Native Windows: if hooks could not be written safely (e.g. unsafe node.exe path), report skipped_hosts cleanly.
   const skippedHosts = mode === 'mcp' || mode === 'both'
     ? [...windowsHookSkipEntries(detection), ...(detection.grok && grokHooksSkipped(detection) ? [grokSkipEntry(detection)] : [])]
     : [];
@@ -4103,6 +4626,13 @@ function buildPlan(detection, options) {
   const skipped = updateOnly ? dropped : [];
   const absentHosts = doctorNamesAbsent ? dropped.filter((entry) => entry.host) : [];
   const absentMcpConfig = doctorNamesAbsent ? dropped.filter((entry) => entry.mcp_config_host_unknown) : [];
+  const windowsLaunchers = hookPlatform === 'win32' && windowsNodePath && windowsLauncherNeeded
+    ? {
+      home: detection.home,
+      cfg: runtimeConfig(mcpTargetVersion, { integrity: mcpTargetIntegrity }),
+      shims: windowsShimsNeeded,
+    }
+    : null;
   return {
     mode,
     root: detection.root,
@@ -4114,6 +4644,8 @@ function buildPlan(detection, options) {
     mcp_target_version: mcpTargetVersion,
     host_approval_hooks: hostApprovals,
     ...(options.maintenance !== true ? { identityRecordHome: detection.home } : {}),
+    ...(detection.platform === 'win32' ? { platform: 'win32' } : {}),
+    ...(windowsLaunchers ? { windows_launchers: windowsLaunchers } : {}),
   };
 }
 
@@ -4130,6 +4662,14 @@ function updateHostGroups(paths) {
     { host: 'Grok', hooks: true, files: [paths.grokHooks] },
     { host: 'Cursor', hooks: true, files: [paths.cursorHooks, paths.cursorMcp, paths.cursorRules] },
     { host: 'Hermes', hooks: false, files: [paths.hermesConfig] },
+    ...(paths.openclawJson ? [{ host: 'OpenClaw', hooks: false, files: [paths.openclawJson] }] : []),
+    ...(paths.piMcp ? [{ host: 'Pi', hooks: false, files: [paths.piMcp] }] : []),
+    ...(paths.vscodeMcp ? [{ host: 'VS Code / GitHub Copilot', hooks: false, files: [paths.vscodeMcp, paths.copilotInstructions].filter(Boolean) }] : []),
+    ...(paths.opencodeJson ? [{ host: 'OpenCode', hooks: false, files: [paths.opencodeJson] }] : []),
+    ...(paths.rooMcp ? [{ host: 'Roo Code', hooks: false, files: [paths.rooMcp, paths.rooRules].filter(Boolean) }] : []),
+    ...(paths.kiloMcp ? [{ host: 'Kilo Code', hooks: false, files: [paths.kiloMcp, paths.kiloRules].filter(Boolean) }] : []),
+    ...(paths.zedSettings ? [{ host: 'Zed', hooks: false, files: [paths.zedSettings] }] : []),
+    ...(paths.continueMcp ? [{ host: 'Continue.dev', hooks: false, files: [paths.continueMcp] }] : []),
   ];
 }
 
@@ -4289,9 +4829,16 @@ function applyPlan(plan, options) {
   const root = path.resolve(plan.root || path.dirname(plan.writes[0].path));
   for (const write of plan.writes) {
     if (write.label === 'Grok native hooks') {
-      assertSafeGrokHookTarget(path.resolve(write.root), write.path);
+      assertSafeGrokHookTarget(path.resolve(write.root), write.path, { platform: plan.platform || process.platform });
     }
     assertContainedManagedTarget(path.resolve(write.root || root), write.path);
+  }
+  const applyNow = Boolean(options.yes && !options.dryRun && !options.doctor);
+  if (applyNow && plan.windows_launchers) {
+    writeWindowsLauncher(plan.windows_launchers.home, plan.windows_launchers.cfg);
+    for (const shim of plan.windows_launchers.shims || []) {
+      writeWindowsShim(plan.windows_launchers.home, shim.kind, plan.windows_launchers.cfg, shim.sub);
+    }
   }
   const prepared = plan.writes.map((write) => {
     const fileExists = exists(write.path);
@@ -4330,7 +4877,7 @@ function applyPlan(plan, options) {
         after = write.transform(write.path);
         if (equivalentManagedJson(before, after)) after = before;
       }
-    } else if (write.type === 'yaml-transform') {
+    } else if (write.type === 'yaml-transform' || write.type === 'jsonc-transform') {
       const planned = write.transform(before);
       if (planned.action === 'refuse') {
         after = before;
@@ -4340,6 +4887,13 @@ function applyPlan(plan, options) {
         after = planned.action === 'update' ? planned.content : before;
         hostedEntry = planned.hosted === true;
         undo = planned.action === 'update' ? planned.undo || [] : null;
+      }
+    } else if (write.type === 'owned-yaml') {
+      if (fileExists && before !== write.content && !write.isManaged(before)) {
+        after = before;
+        hookConflict = true;
+      } else {
+        after = write.content;
       }
     } else if (write.type === 'owned-executable') {
       // A file Marrow wrote for another pinned MCP version is still Marrow's and moves to this
@@ -4548,10 +5102,21 @@ function withoutMarrowInstructionBlock(content) {
 
 // Marrow-written files compare equal once the pinned MCP version is normalized.
 function sameMarrowFile(actual, candidates) {
-  const normalize = (value) => delocalizeHookScriptText(String(value)).replace(/@getmarrow\/mcp@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, '@getmarrow/mcp@<pinned>')
-    .replace(/\/\.marrow\/runtime\/mcp\/\d+\.\d+\.\d+\//g, '/.marrow/runtime/mcp/<pinned>/');
+  const normalize = (value) => delocalizeHookScriptText(String(value))
+    .replace(/@getmarrow\/mcp@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, '@getmarrow/mcp@<pinned>')
+    .replace(/\/\.marrow\/runtime\/mcp\/\d+\.\d+\.\d+\//g, '/.marrow/runtime/mcp/<pinned>/')
+    .replace(/^\$node = '[^']*'$/gm, "$node = '<node>'")
+    .replace(/^\$launcher = '[^']*'$/gm, "$launcher = '<launcher>'")
+    .replace(/^\$expectedHash = '[0-9a-f]{64}'$/gm, "$expectedHash = '<digest>'");
   const normalized = normalize(actual);
   return candidates.some((candidate) => normalize(candidate) === normalized);
+}
+
+function isMarrowMcpEntry(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
+  return Boolean(mcpServerLaunchVersion(entry)) || (entry.command === 'npx' && args.includes('marrow-mcp')
+    && args.some((arg) => /^--package=@getmarrow\/mcp(?:@[^\s]+)?$/.test(arg)));
 }
 
 function buildUninstallPlan(detection, options = {}) {
@@ -4561,6 +5126,8 @@ function buildUninstallPlan(detection, options = {}) {
     const result = withoutMarrowMcpServer(value);
     return { settings: result.config, removed: result.removed, kept: result.kept, custom: result.custom };
   };
+  const vscodeMcpServer = (value) => withoutMarrowVscodeMcpServer(value, isMarrowMcpEntry);
+  const opencodeMcpServer = (value) => withoutMarrowOpenCodeMcpServer(value, isMarrowMcpEntry);
   const includeGlobal = Boolean(options.global === true || options.all === true || detection.rootIsHome === true);
   json(detection.paths.claudeSettings, 'Claude Code hooks', (value) => withoutMarrowGroupedHandlers(value, isMarrowCommandHandler));
   json(detection.paths.codexHooks, 'Codex hooks', (value) => withoutMarrowGroupedHandlers(value, isMarrowCommandHandler));
@@ -4570,6 +5137,11 @@ function buildUninstallPlan(detection, options = {}) {
   if (!detection.rootIsHome) {
     json(path.join(detection.root, '.agents', 'hooks.json'), 'Antigravity CLI hooks', (value) => withoutMarrowAntigravityHooks(value), { removeWhenEmpty: true });
     json(path.join(detection.root, '.gemini', 'config', 'mcp_config.json'), 'Antigravity MCP server config', mcpServer);
+    json(path.join(detection.root, 'openclaw.json'), 'OpenClaw MCP server config', mcpServer);
+    json(path.join(detection.root, '.pi', 'mcp.json'), 'Pi MCP server config', mcpServer);
+    json(path.join(detection.root, 'opencode.json'), 'OpenCode MCP server config', opencodeMcpServer);
+    steps.push({ kind: 'zed-jsonc', path: path.join(detection.root, '.zed', 'settings.json'), label: 'Zed MCP context server config' });
+    steps.push({ kind: 'owned-yaml', path: path.join(detection.root, '.continue', 'mcpServers', 'marrow.yaml'), label: 'Continue.dev MCP server config', isManaged: isMarrowContinueYaml });
   }
   if (includeGlobal) {
     json(detection.paths.grokHooks, 'Grok hooks', (value) => withoutMarrowGroupedHandlers(value, isMarrowGrokHandler), {
@@ -4585,14 +5157,63 @@ function buildUninstallPlan(detection, options = {}) {
     json(path.join(detection.home, '.gemini', 'config', 'mcp_config.json'), 'Antigravity MCP server config', mcpServer, {
       root: detection.home,
     });
+    json(path.join(detection.home, '.openclaw', 'openclaw.json'), 'OpenClaw MCP server config', mcpServer, {
+      root: detection.home,
+    });
+    json(path.join(detection.home, '.pi', 'agent', 'mcp.json'), 'Pi MCP server config', mcpServer, {
+      root: detection.home,
+    });
+    json(path.join(detection.home, '.config', 'opencode', 'opencode.json'), 'OpenCode MCP server config', opencodeMcpServer, {
+      root: detection.home,
+    });
+    steps.push({
+      kind: 'zed-jsonc',
+      path: path.join(detection.home, '.config', 'zed', 'settings.json'),
+      label: 'Zed MCP context server config',
+      root: detection.home,
+    });
+    steps.push({
+      kind: 'owned-yaml',
+      path: path.join(detection.home, '.continue', 'mcpServers', 'marrow.yaml'),
+      label: 'Continue.dev MCP server config',
+      root: detection.home,
+      isManaged: isMarrowContinueYaml,
+    });
   }
   json(detection.paths.mcpJson, 'Project MCP server config', mcpServer);
   json(detection.paths.cursorMcp, 'Cursor MCP server config', mcpServer);
+  json(detection.paths.vscodeMcp, 'VS Code MCP server config', vscodeMcpServer);
+  json(detection.paths.rooMcp, 'Roo Code MCP server config', mcpServer);
+  json(detection.paths.kiloMcp, 'Kilo Code MCP server config', mcpServer);
   steps.push({ kind: 'md-block', path: detection.paths.agentsMd, label: 'Agent instructions' });
+  steps.push({ kind: 'md-block', path: detection.paths.copilotInstructions, label: 'GitHub Copilot instructions' });
+  steps.push({ kind: 'md-block', path: detection.paths.rooRules, label: 'Roo Code instructions' });
+  steps.push({ kind: 'md-block', path: detection.paths.kiloRules, label: 'Kilo Code instructions' });
   const instructionVariants = [false, true].map((hostApprovals) => passiveInstructions({ hostApprovals }).replace(/<!--[^>]+-->/g, '').trim() + '\n');
   steps.push({ kind: 'owned-file', path: detection.paths.cursorRules, label: 'Cursor Marrow rule', candidates: instructionVariants });
-  for (const hook of clineHookContract(detection)) {
-    steps.push({ kind: 'owned-file', path: hook.path, label: hook.label, candidates: [hook.content, hook.legacyContent] });
+  const seenClinePaths = new Set();
+  for (const clinePlat of [detection.platform || process.platform, 'linux', 'win32']) {
+    const ext = clinePlat === 'win32' ? '.ps1' : '';
+    const clineDet = {
+      ...detection,
+      platform: clinePlat,
+      paths: {
+        ...detection.paths,
+        clinePreToolUseHook: path.join(detection.root, '.clinerules', 'hooks', `PreToolUse${ext}`),
+        clinePostToolUseHook: path.join(detection.root, '.clinerules', 'hooks', `PostToolUse${ext}`),
+        clineTaskCancelHook: path.join(detection.root, '.clinerules', 'hooks', `TaskCancel${ext}`),
+      },
+    };
+    for (const hook of clineHookContract(clineDet, { platform: clinePlat })) {
+      if (seenClinePaths.has(hook.path) || !hook.content) continue;
+      seenClinePaths.add(hook.path);
+      steps.push({
+        kind: 'owned-file',
+        path: hook.path,
+        label: hook.label,
+        candidates: [hook.content, hook.legacyContent].filter(Boolean),
+      });
+    }
   }
   return steps;
 }
@@ -4644,7 +5265,7 @@ async function uninstall(options = {}) {
           changes.push({ ...change, action: 'skipped', reason: GROK_WINDOWS_SKIP_REASON });
           continue;
         }
-        assertSafeGrokHookTarget(writeRoot, step.path);
+        assertSafeGrokHookTarget(writeRoot, step.path, { platform: detection.platform || process.platform });
       }
       assertContainedManagedTarget(writeRoot, step.path);
       const before = fs.readFileSync(step.path, 'utf8');
@@ -4656,6 +5277,29 @@ async function uninstall(options = {}) {
         change.removed_entries = 1;
         change.action = 'delete_file';
         if (apply) fs.unlinkSync(step.path);
+      } else if (step.kind === 'owned-yaml') {
+        if (!step.isManaged(before)) {
+          if (MARROW_MANAGED_TEXT_RE.test(before)) changes.push({ ...change, action: 'kept', reason: 'edited after Marrow wrote it' });
+          continue;
+        }
+        change.removed_entries = 1;
+        change.action = 'delete_file';
+        if (apply) fs.unlinkSync(step.path);
+      } else if (step.kind === 'zed-jsonc') {
+        const result = withoutMarrowZedContextServer(before, isMarrowMcpEntry);
+        if (result.error) {
+          changes.push({ ...change, action: 'skipped', reason: result.error });
+          continue;
+        }
+        change.kept_entries = result.kept;
+        if (result.custom) {
+          changes.push({ ...change, action: 'kept', reason: 'custom marrow server entry' });
+          continue;
+        }
+        if (!result.removed) continue;
+        change.removed_entries = result.removed;
+        change.action = 'update';
+        if (apply) atomicWriteManagedFile(writeRoot, step.path, JSON.stringify(result.settings, null, 2) + '\n');
       } else if (step.kind === 'md-block') {
         const result = withoutMarrowInstructionBlock(before);
         if (!result.removed) continue;
@@ -5899,7 +6543,8 @@ function hermesWiringReport(detection, changes, options, planMode, selfTest = nu
   if (planMode && !['mcp', 'both'].includes(planMode)) return { detected: true, state: 'skipped_for_mode', config_path: paths.hermesConfig };
   const mcpTargetVersion = options.mcpTargetVersion || MCP_ADAPTER_VERSION;
   const blockOptions = { mcpPackageSpec: `@getmarrow/mcp@${mcpTargetVersion}`, keyReference: hermesEnvHasKey(paths.hermesEnv) };
-  if (!detection.hermesConfig) {
+  const change = (changes || []).find((entry) => entry.label === HERMES_WRITE_LABEL);
+  if (!detection.hermesConfig && !detection.hermesHomeExists && !change) {
     return {
       detected: true,
       state: 'config_not_found',
@@ -5907,7 +6552,6 @@ function hermesWiringReport(detection, changes, options, planMode, selfTest = nu
       exact_fix: `Run Hermes once so it creates ${paths.hermesConfig}, then rerun this command, or add this block to it:\n${hermesManualBlock(blockOptions)}`,
     };
   }
-  const change = (changes || []).find((entry) => entry.label === HERMES_WRITE_LABEL);
   if (!change) {
     return {
       detected: true,
@@ -6043,10 +6687,14 @@ function refreshHomeManagedConfigs(home, options = {}) {
   const mcpTargetIntegrity = target.integrity;
   const hookPlatform = options.hookPlatform || process.platform;
   const hostApprovals = hostApprovalHooksSupported(mcpTargetVersion);
+  const homeWinNodePath = hookPlatform === 'win32'
+    ? resolveWindowsNodePath({ windowsNodePath: options.windowsNodePath })
+    : null;
   const localize = (text, filePath) => localizeHookSettingsText(text, mcpTargetVersion, {
     platform: hookPlatform,
     integrity: mcpTargetIntegrity,
     previousText: filePath ? safeRead(filePath) : null,
+    nodePath: homeWinNodePath,
   });
   const retarget = (value) => retargetMcpPackageSpec(value, mcpTargetVersion);
   const baseUrl = String(options.baseUrl || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL;
@@ -6121,11 +6769,65 @@ function refreshHomeManagedConfigs(home, options = {}) {
     }
   }
 
-  // 3. ~/.cursor/mcp.json, ~/.mcp.json, ~/.gemini/config/mcp_config.json, ~/.gemini/antigravity/mcp_config.json
+  // 3. ~/.cursor/mcp.json, ~/.mcp.json, ~/.gemini/config/mcp_config.json, ~/.gemini/antigravity/mcp_config.json,
+  // ~/.openclaw/openclaw.json, ~/.pi/agent/mcp.json
   addMcpConfig(path.join(resolvedHome, '.cursor', 'mcp.json'), 'Home Cursor MCP server config');
   addMcpConfig(path.join(resolvedHome, '.mcp.json'), 'Home MCP server config');
   addMcpConfig(path.join(resolvedHome, '.gemini', 'config', 'mcp_config.json'), 'Home Antigravity MCP server config', { mode: 0o600 });
   addMcpConfig(path.join(resolvedHome, '.gemini', 'antigravity', 'mcp_config.json'), 'Home Antigravity IDE MCP server config', { mode: 0o600 });
+  addMcpConfig(path.join(resolvedHome, '.openclaw', 'openclaw.json'), 'Home OpenClaw MCP server config', { mode: 0o600 });
+  addMcpConfig(path.join(resolvedHome, '.pi', 'agent', 'mcp.json'), 'Home Pi MCP server config', { mode: 0o600 });
+
+  const homeOpencode = path.join(resolvedHome, '.config', 'opencode', 'opencode.json');
+  if (!wasHandled(homeOpencode)) {
+    const raw = safeFileText(homeOpencode);
+    if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
+      writes.push({
+        type: 'json-transform',
+        path: homeOpencode,
+        root: resolvedHome,
+        mode: 0o600,
+        label: 'Home OpenCode MCP server config',
+        transform: (filePath) => retarget(upsertOpenCodeMcpConfig(filePath, mcpConfigOptions)),
+      });
+    }
+  }
+  const homeZed = path.join(resolvedHome, '.config', 'zed', 'settings.json');
+  if (!wasHandled(homeZed)) {
+    const raw = safeFileText(homeZed);
+    if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
+      writes.push({
+        type: 'jsonc-transform',
+        path: homeZed,
+        root: resolvedHome,
+        mode: 0o600,
+        label: 'Home Zed MCP context server config',
+        transform: (before) => planZedSettingsWrite(before, homeZed, mcpConfigOptions).plan,
+        conflict_fix: (reason) => `Marrow left ${homeZed} unchanged (${reason}).`,
+      });
+    }
+  }
+  const homeContinue = path.join(resolvedHome, '.continue', 'mcpServers', 'marrow.yaml');
+  if (!wasHandled(homeContinue)) {
+    const raw = safeFileText(homeContinue);
+    if (raw && isMarrowContinueYaml(raw)) {
+      writes.push({
+        type: 'owned-yaml',
+        path: homeContinue,
+        root: resolvedHome,
+        mode: 0o600,
+        label: 'Home Continue.dev MCP server config',
+        content: continueMcpYaml({
+          version: mcpTargetVersion,
+          baseUrl,
+          agentId,
+          toolProfile: resolveToolProfile(options.toolProfile).configured_profile,
+        }),
+        isManaged: isMarrowContinueYaml,
+        conflict_fix: `Marrow left ${homeContinue} unchanged.`,
+      });
+    }
+  }
 
   // 3b. ~/.cursor/hooks.json, ~/.codex/hooks.json, ~/.windsurf/hooks.json, ~/.gemini/settings.json
   const homeHookConfigs = [
@@ -6169,7 +6871,7 @@ function refreshHomeManagedConfigs(home, options = {}) {
 
   // 4. ~/.gemini/config/hooks.json
   const homeGeminiHooks = path.join(resolvedHome, '.gemini', 'config', 'hooks.json');
-  if (!wasHandled(homeGeminiHooks) && !homeDetection.windowsHooksSkipped) {
+  if (!wasHandled(homeGeminiHooks) && !windowsHookWriteSkipped(homeDetection, 'antigravity')) {
     const raw = safeFileText(homeGeminiHooks);
     if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
       writes.push({
@@ -6236,6 +6938,28 @@ function refreshHomeManagedConfigs(home, options = {}) {
   }
 
   if (writes.length === 0) return [];
+  const winCfg = hookPlatform === 'win32' && homeWinNodePath
+    ? runtimeConfig(mcpTargetVersion, { integrity: mcpTargetIntegrity })
+    : null;
+  if (winCfg) {
+    try {
+      writeWindowsLauncher(resolvedHome, winCfg);
+      for (const [kind, sub] of [
+        ['cursor-mcp-guard', 'cursor-pre-action-hook'],
+        ['windsurf-pre', 'windsurf-pre-action-hook'],
+        ['windsurf-telemetry', 'windsurf-hook'],
+        ['windsurf-telemetry', 'windsurf-session-hook'],
+        ...(hostApprovals ? [['gemini-pre-guard', 'gemini-pre-action-hook'], ['gemini-context-guard', 'gemini-context-hook']] : [['gemini-pre', 'gemini-pre-action-hook']]),
+        ['gemini-telemetry', 'gemini-hook'],
+        ['gemini-telemetry', 'gemini-session-hook'],
+        ['grok-pre-guard', 'grok-pre-action-hook'],
+      ]) {
+        writeWindowsShim(resolvedHome, kind, winCfg, sub);
+      }
+    } catch {
+      // best-effort launcher sync for home refresh
+    }
+  }
   const appliedChanges = [];
   for (const write of writes) {
     try {
@@ -6244,6 +6968,7 @@ function refreshHomeManagedConfigs(home, options = {}) {
         writes: [write],
         mcp_target_version: mcpTargetVersion,
         identityRecordHome: resolvedHome,
+        ...(homeDetection.platform === 'win32' ? { platform: 'win32' } : {}),
       }, { yes: true, dryRun: false, doctor: false });
       appliedChanges.push(...single);
     } catch {
@@ -6741,6 +7466,13 @@ async function install(options) {
       codex: detection.codex,
       hermes: detection.hermes,
       openclaw: detection.openclaw,
+      pi: detection.pi,
+      vscode: detection.vscode,
+      opencode: detection.opencode,
+      rooCode: detection.rooCode,
+      kiloCode: detection.kiloCode,
+      zed: detection.zed,
+      continueDev: detection.continueDev,
       mcpConfig: detection.mcpConfig,
     },
     activation: {
@@ -7207,6 +7939,10 @@ module.exports = {
   detectEnvironment,
   detectGeminiCli,
   detectAntigravityCli,
+  executableOnPath,
+  assertSafeGrokHookTarget,
+  exactExecutableFile,
+  clineHookContract,
   upsertAntigravityHooks,
   confirmUserWide, findUp,
   buildPlan,

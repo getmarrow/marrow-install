@@ -784,7 +784,7 @@ test('Windows (simulated): node + npm-cli.js next to node.exe installs the copy;
     const claudeText = fs.readFileSync(path.join(project, '.claude', 'settings.json'), 'utf8');
     assert.equal(hookTextUsesNpx(claudeText), false);
     const plain = marrowCommands(path.join(project, '.claude', 'settings.json'));
-    assert.ok(plain.length >= 5 && plain.every((entry) => entry.startsWith('node -e "')), plain.join('\n').slice(0, 300));
+    assert.ok(plain.length >= 5 && plain.every((entry) => /^"[^"]+node\.exe" -e "/.test(entry) && entry.length <= 2048), plain.join('\n').slice(0, 300));
   } finally {
     process.chdir(cwd);
     for (const directory of [home, project, bin]) fs.rmSync(directory, { recursive: true, force: true });

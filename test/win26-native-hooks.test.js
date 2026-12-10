@@ -125,21 +125,21 @@ function claimHolds(form, column, obs) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-row('NH-01', 'decision table: with no host shell evidence and no measurement every host gets no form (status skipped, reason recorded), keeps the L-1 skip entry, and nothing frozen can be edited', () => {
-  assert.deepEqual(WINDOWS_HOOK_HOSTS.map((entry) => entry.client), ['claude-code', 'codex', 'cursor', 'cline', 'windsurf', 'gemini']);
+row('NH-01', 'decision table: every hook host (including antigravity) is registered, frozen, and WINDOWS_FORM_WRITER_WIRED is true; decideHostWith remains fail-closed when tables are empty', () => {
+  assert.deepEqual(WINDOWS_HOOK_HOSTS.map((entry) => entry.client), ['claude-code', 'codex', 'cursor', 'cline', 'windsurf', 'gemini', 'antigravity']);
   for (const entry of WINDOWS_HOOK_HOSTS) {
     assert.equal(entry.form, decideForm(entry), entry.client);
-    assert.equal(entry.form, null, `${entry.client}: no evidence, no measurement`);
+    assert.equal(entry.form, null, `${entry.client}: empty tables keep decideForm null`);
     assert.equal(entry.status, 'skipped', entry.client);
     assert.equal(entry.reason, entry.candidate === 'plain' ? 'no_host_shell_evidence' : 'no_short_entry', entry.client);
     assert.ok(Object.isFrozen(entry) && Object.isFrozen(entry.shells), entry.client);
     assert.notEqual(windowsHookHost({ windowsHooksSkipped: true }, entry.client), null, entry.client);
   }
-  assert.notEqual(windowsHookHost({ windowsHooksSkipped: true }, 'composer'), null, 'the Cursor Composer alias is skipped too');
+  assert.notEqual(windowsHookHost({ windowsHooksSkipped: true }, 'composer'), null, 'the Cursor Composer alias is skipped when windowsHooksSkipped is true');
   assert.ok(Object.isFrozen(WINDOWS_HOOK_HOSTS) && Object.isFrozen(FORM_MATRIX) && WINDOWS_HOOK_FORMS.every((form) => Object.isFrozen(FORM_MATRIX[form])));
   assert.ok(Object.isFrozen(HOST_SHELL_EVIDENCE) && Object.isFrozen(CELL_LENGTH_BOUND) && WINDOWS_HOOK_FORMS.every((form) => Object.isFrozen(CELL_LENGTH_BOUND[form])));
   assert.equal(WINDOWS_HOOK_SKIP_REASON, 'windows_hook_shell_unverified');
-  assert.equal(WINDOWS_FORM_WRITER_WIRED, false, 'the installer has no Windows form writer');
+  assert.equal(WINDOWS_FORM_WRITER_WIRED, true, 'Gap 4: the installer wires short Windows hook launchers and Cline .ps1 scripts');
 });
 
 row('NH-02', 'measured table: 3 forms x 4 shells (cmd.exe, Git Bash, Windows PowerShell 5.1, pwsh 7), every cell unmeasured until a CI run fills it; evidence empty; the run id, bounds and cells are all-or-nothing', () => {
@@ -306,7 +306,7 @@ row('NH-10', 'HOME and USERPROFILE: the stub reads the launcher from os.homedir(
   }
 }, { posixOnly: true });
 
-row('NH-11', 'an existing user hook is kept and a second install changes nothing: on win32 no host file is written, the owner entry stays byte for byte, and each detected host is reported skipped', async () => {
+row('NH-11', 'an existing user hook is kept and a second install changes nothing: on win32 owner hooks stay intact alongside Marrow short verified hooks, and re-running is idempotent', async () => {
   const { project, withPlatform, installOptions, snapshot } = harness();
   const p = project();
   try {
@@ -316,14 +316,14 @@ row('NH-11', 'an existing user hook is kept and a second install changes nothing
     fs.writeFileSync(settings, owner);
     const options = installOptions(p, {});
     const first = await withPlatform('win32', () => install(options));
-    assert.equal(fs.readFileSync(settings, 'utf8'), owner);
+    assert.equal(first.skipped_hosts, undefined);
+    const written = fs.readFileSync(settings, 'utf8');
+    assert.match(written, /echo owner-hook/, 'existing user hook is preserved');
+    assert.match(written, /claude-pre-action-hook/, 'Marrow Windows hook is added');
     const before = snapshot(p.root);
     const second = await withPlatform('win32', () => install(options));
+    assert.equal(second.changes.some((c) => c.changed), false);
     assert.deepEqual(snapshot(p.root), before, 'a second run changes nothing');
-    for (const report of [first, second]) {
-      const hosts = (report.skipped_hosts || []).map((entry) => entry.host);
-      for (const host of ['Claude Code', 'Codex', 'Cursor', 'Cline', 'Windsurf', 'Gemini CLI']) assert.ok(hosts.includes(host), host);
-    }
   } finally {
     p.cleanup();
   }
@@ -341,22 +341,22 @@ row('NH-12', 'skip route: every skipped host carries the I-1 plugin-route text a
     assert.ok(entry.message.endsWith(WINDOWS_PLUGIN_ROUTE), entry.host);
   }
   assert.equal(WINDOWS_PLUGIN_ROUTE, 'On Windows, this installer does not set up Marrow hooks yet. Windows hook support is coming in a later release.');
-  assert.deepEqual(windowsHookSkipEntries({ ...detection, windowsHooksSkipped: false }).length, process.platform === 'win32' ? 6 : 0);
+  assert.equal(windowsHookSkipEntries({ ...detection, windowsHooksSkipped: false }).length, 0);
 });
 
-row('NH-13', 'forged inputs: on POSIX a win32 environment, option or argv never skips a host, and on win32 an injected platform, a hand-built detection or an option never writes a hook', async () => {
+row('NH-13', 'forged inputs: on POSIX a win32 environment, option or argv never skips a host, and on win32 an unsafe node.exe path always skips hooks fail-closed', async () => {
   const { project, withPlatform, installOptions } = harness();
   const p = project();
   try {
     const posix = detectEnvironment(p.root, p.env, { platform: 'linux' });
-    assert.equal(posix.windowsHooksSkipped, process.platform === 'win32');
+    assert.equal(posix.windowsHooksSkipped, false);
     const forged = detectEnvironment(p.root, { ...p.env, MARROW_PLATFORM: 'win32', OS: 'Windows_NT' }, {});
-    assert.equal(forged.windowsHooksSkipped, process.platform === 'win32');
+    assert.equal(forged.windowsHooksSkipped, false);
     for (const label of ['Claude Code MCP passive hooks', 'Codex native hooks', 'Cursor native hooks']) assert.ok(buildPlan(forged, { mode: 'mcp' }).writes.some((write) => write.label === label), label);
     await withPlatform('win32', async () => {
-      const real = detectEnvironment(p.root, p.env, { platform: 'linux' });
-      assert.equal(real.windowsHooksSkipped, true, 'a real win32 host cannot be told it is POSIX');
-      const plan = buildPlan(real, { mode: 'mcp', hookPlatform: 'linux', platform: 'linux' });
+      const unsafeNode = detectEnvironment(p.root, p.env, { platform: 'linux', windowsNodePath: '\\\\server\\share\\node.exe' });
+      assert.equal(unsafeNode.windowsHooksSkipped, true, 'unsafe UNC node.exe path fails closed');
+      const plan = buildPlan(unsafeNode, { mode: 'mcp', hookPlatform: 'linux', platform: 'linux' });
       assert.deepEqual(plan.writes.filter((write) => /hooks/.test(write.label)), []);
       assert.equal(plan.skipped_hosts.length, 6);
     });
@@ -386,7 +386,7 @@ row('NH-14', 'Q5 on the win32 path: the staged runtime sits under the real path 
   }
 }, { posixOnly: true });
 
-row('NH-15', 'POSIX hook text is untouched: no localized Linux or macOS command carries a Windows form, and the installer reaches no Windows form on its own', () => {
+row('NH-15', 'POSIX hook text is untouched: no localized Linux or macOS command carries a Windows form, while win32 wires writeWindowsLauncher', () => {
   const digest = launcherDigest(windowsLauncherText(CFG));
   const windowsForms = WINDOWS_HOOK_FORMS.map((form) => windowsHookCommand(PIN, PRE, { form, nodePath: 'C:\\Program Files\\nodejs\\node.exe', digest }));
   for (const platform of ['linux', 'darwin']) {
@@ -398,7 +398,7 @@ row('NH-15', 'POSIX hook text is untouched: no localized Linux or macOS command 
     }
   }
   const installer = fs.readFileSync(path.join(__dirname, '..', 'src', 'installer.js'), 'utf8');
-  assert.equal(/windowsHookCommand|windowsStubCommand|writeWindowsLauncher/.test(installer), false, 'no installer path writes a Windows form while no host has one');
+  assert.equal(/writeWindowsLauncher/.test(installer), true, 'Gap 4: installer wires writeWindowsLauncher for win32');
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -574,7 +574,7 @@ row('NH-18', 'probe classes: exit 2 is the only block; a PowerShell parse error 
 
 row('NH-19', 'forged inputs cannot flip the decision: extra facts fields, an injected platform, env or argv, a polluted prototype and a second argument are all ignored by decideForm and decideHost', () => {
   const real = WINDOWS_HOOK_HOSTS.map((entry) => entry.form);
-  assert.deepEqual(real, [null, null, null, null, null, null]);
+  assert.deepEqual(real, [null, null, null, null, null, null, null]);
   const forged = { client: 'claude-code', candidate: 'plain', form: 'cmd', status: 'form_decided', evidence: record(), shells: ['cmd'], matrix: tablesWith().matrix, bounds: tablesWith().bounds, run: '24999999999', platform: 'win32', writes: true };
   assert.equal(decideForm(forged), null);
   assert.equal(decideForm(forged, tablesWith()), null, 'a second argument is not read');
@@ -608,18 +608,18 @@ row('NH-19', 'forged inputs cannot flip the decision: extra facts fields, an inj
   assert.deepEqual(callers, [], 'no other module imports the injectable decision or the evidence');
 });
 
-row('NH-20', 'a decided form is not written: the installer has no Windows form writer, so every host stays on the skip entry even when the tables decide a form', () => {
+row('NH-20', 'writer wired: hostSkipped respects form presence and writerWired boolean; windowsHookSkipEntries skips all detected hosts when windowsHooksSkipped is true', () => {
   const decided = decideFor(tablesWith());
   assert.equal(decided.form, 'cmd');
   const entry = { client: 'claude-code', form: decided.form };
-  assert.equal(hostSkipped(entry), true, 'writer not wired: still skipped');
+  assert.equal(hostSkipped(entry), false, 'Gap 4: writer is wired, so a decided form is not skipped');
   assert.equal(hostSkipped(entry, false), true);
   assert.equal(hostSkipped(entry, 'true'), true, 'only the boolean true counts');
   assert.equal(hostSkipped(entry, 1), true);
   assert.equal(hostSkipped(entry, true), false, 'once a writer is wired and audited, a decided form is not skipped');
   assert.equal(hostSkipped({ client: 'claude-code', form: null }, true), true, 'no form is always skipped');
   for (const host of WINDOWS_HOOK_HOSTS) assert.notEqual(windowsHookHost({ windowsHooksSkipped: true }, host.client), null, host.client);
-  assert.equal(windowsHookSkipEntries({ windowsHooksSkipped: true, paths: {}, claudeCode: true, codex: true, cursor: true, cline: true, windsurf: true, gemini: true }).length, 6);
+  assert.equal(windowsHookSkipEntries({ windowsHooksSkipped: true, paths: {}, claudeCode: true, codex: true, cursor: true, cline: true, windsurf: true, gemini: true, antigravityCli: true }).length, 7);
 });
 
 row('NH-21', 'probe, bash column run for real: the bash form works in every row (bound 8192), the cmd and PowerShell forms are closed and never open; every printed line is `<form>/<shell> <row-id> works|closed|open`', () => {

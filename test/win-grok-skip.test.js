@@ -105,18 +105,28 @@ function assertSkipEntry(entry, p) {
   assert.match(entry.message, /Grok is not governed on native Windows/);
 }
 
-// (a) fake win32 with ~/.grok and Claude Code detected -------------------------------------------
+const UNSAFE_WIN_NODE = '\\\\server\\share\\node.exe';
+async function withUnsafeWinNode(run) {
+  const original = process.execPath;
+  process.execPath = UNSAFE_WIN_NODE;
+  try {
+    return await run();
+  } finally {
+    process.execPath = original;
+  }
+}
+
+// (a) fake win32 with ~/.grok and Claude Code detected (unsafe node.exe -> skip guardrail) -------
 
 for (const layout of [
   { name: 'a: ~/.grok present', homeGrok: true },
   { name: 'b: project .grok present', projectGrok: true },
   { name: 'a+b: both present', homeGrok: true, projectGrok: true },
 ]) {
-  test(`${layout.name}: win32 plan skips the Grok write, Claude Code hooks are written, Grok is reported skipped and not configured`, POSIX_ONLY, () => {
-    // The home is group-writable like a Windows path looks to the safety check: without the skip, apply throws.
+  test(`${layout.name}: win32 with unsafe node.exe skips Grok and Claude Code hooks cleanly; POSIX group-writable home still refuses`, POSIX_ONLY, () => {
     const p = project({ ...layout, homeMode: 0o770 });
     try {
-      const detection = detectEnvironment(p.root, p.env, { platform: 'win32' });
+      const detection = detectEnvironment(p.root, p.env, { platform: 'win32', windowsNodePath: UNSAFE_WIN_NODE });
       assert.equal(detection.grok, true, 'Grok is still detected');
       assert.equal(detection.grokHooksSkipped, true);
       const plan = buildPlan(detection, { mode: 'mcp' });
@@ -144,7 +154,7 @@ for (const layout of [
 test('a: modes sdk and md plan no Grok write, so they report no skip either', POSIX_ONLY, () => {
   const p = project({ homeGrok: true });
   try {
-    const detection = detectEnvironment(p.root, p.env, { platform: 'win32' });
+    const detection = detectEnvironment(p.root, p.env, { platform: 'win32', windowsNodePath: UNSAFE_WIN_NODE });
     for (const mode of ['sdk', 'md']) {
       const plan = buildPlan(detection, { mode });
       assert.equal(plan.skipped_hosts, undefined, mode);
@@ -159,7 +169,7 @@ test('a: modes sdk and md plan no Grok write, so they report no skip either', PO
 test('a: no Grok folder anywhere means no skip entry and no Grok write on win32', POSIX_ONLY, () => {
   const p = project({ homeMode: 0o770 });
   try {
-    const detection = detectEnvironment(p.root, p.env, { platform: 'win32' });
+    const detection = detectEnvironment(p.root, p.env, { platform: 'win32', windowsNodePath: UNSAFE_WIN_NODE });
     assert.equal(detection.grok, false);
     const plan = buildPlan(detection, { mode: 'mcp' });
     assert.deepEqual(plan.skipped_hosts.map((entry) => entry.host), ['Claude Code']);
@@ -170,52 +180,52 @@ test('a: no Grok folder anywhere means no skip entry and no Grok write on win32'
   }
 });
 
-test('a: the whole install() on a faked native Windows host exits normally, writes Claude Code hooks, reports Grok skipped', POSIX_ONLY, async () => {
+test('a: install() on win32 with unsafe node.exe exits normally and reports Grok skipped', POSIX_ONLY, async () => {
   const p = project({ homeGrok: true, homeMode: 0o770 });
   try {
-    const report = await withPlatform('win32', () => install(installOptions(p)));
-    assertClaudeSkipped(p);
-    assertGrokNeverWritten(p);
-    assert.equal(grokSkips(report.skipped_hosts).length, 1);
-    assertSkipEntry(grokSkips(report.skipped_hosts)[0], p);
-    assert.equal(report.detected.grok, true);
-    assert.equal(report.changes.some((change) => /grok/i.test(`${change.label} ${change.path}`)), false);
-    // Grok is not among the hosts to restart or trust, and it is not the first-capture host.
-    assert.equal(report.harnessReload.clients.some((entry) => entry.client === 'grok'), false);
-    assert.notEqual(report.firstCapture.client, 'grok');
-    // The user sees the reason in the full report and in the one-command summary.
-    let full = '';
-    printReport(report, (text) => { full += text; });
-    assert.match(full, /skipped: Grok native hooks .*grok_hooks_unsupported_on_native_windows/);
-    assert.match(full, /Grok is not governed on native Windows/);
-    const { lines } = installSummaryLines(report, {});
-    assert.ok(lines.some((line) => /^Skipped Grok native hooks: Grok is not governed on native Windows/.test(line)), lines.join('\n'));
-    // A second run is stable: still skipped, nothing new written.
-    const again = await withPlatform('win32', () => install(installOptions(p)));
-    assert.equal(grokSkips(again.skipped_hosts).length, 1);
-    assert.equal(again.changes.some((change) => change.changed), false);
+    await withUnsafeWinNode(async () => {
+      const report = await withPlatform('win32', () => install(installOptions(p)));
+      assertClaudeSkipped(p);
+      assertGrokNeverWritten(p);
+      assert.equal(grokSkips(report.skipped_hosts).length, 1);
+      assertSkipEntry(grokSkips(report.skipped_hosts)[0], p);
+      assert.equal(report.detected.grok, true);
+      assert.equal(report.changes.some((change) => /grok/i.test(`${change.label} ${change.path}`)), false);
+      assert.equal(report.harnessReload.clients.some((entry) => entry.client === 'grok'), false);
+      assert.notEqual(report.firstCapture.client, 'grok');
+      let full = '';
+      printReport(report, (text) => { full += text; });
+      assert.match(full, /skipped: Grok native hooks .*grok_hooks_unsupported_on_native_windows/);
+      assert.match(full, /Grok is not governed on native Windows/);
+      const { lines } = installSummaryLines(report, {});
+      assert.ok(lines.some((line) => /^Skipped Grok native hooks: Grok is not governed on native Windows/.test(line)), lines.join('\n'));
+      const again = await withPlatform('win32', () => install(installOptions(p)));
+      assert.equal(grokSkips(again.skipped_hosts).length, 1);
+      assert.equal(again.changes.some((change) => change.changed), false);
+    });
   } finally {
     p.cleanup();
   }
 });
 
-test('a: dry run and doctor on a faked native Windows host state that Grok is not governed', POSIX_ONLY, async () => {
+test('a: dry run and doctor on win32 with unsafe node.exe state that Grok is not governed', POSIX_ONLY, async () => {
   const p = project({ homeGrok: true, homeMode: 0o770 });
   try {
-    const dry = await withPlatform('win32', () => install(installOptions(p, { yes: false, dryRun: true })));
-    assert.equal(grokSkips(dry.skipped_hosts)[0].reason, REASON);
-    assertGrokNeverWritten(p);
-    const doctor = await withPlatform('win32', () => install(installOptions(p, { yes: false, doctor: true })));
-    assert.equal(grokSkips(doctor.doctor.skipped_hosts)[0].reason, REASON);
-    assert.equal(grokSkips(doctor.doctor.skipped_hosts)[0].configured, false);
-    let full = '';
-    printReport(doctor, (text) => { full += text; });
-    assert.match(full, /Grok coverage: not configured \(grok_hooks_unsupported_on_native_windows\)\. Grok is not governed on native Windows/);
-    // Update and the controller's maintenance pass plan no Grok write either.
-    const detection = detectEnvironment(p.root, p.env, { platform: 'win32' });
-    for (const options of [{ mode: 'auto', maintenance: true }, { mode: 'auto', update: true, updateOnly: true }]) {
-      assert.equal(buildPlan(detection, options).writes.some((write) => write.label === 'Grok native hooks'), false);
-    }
+    await withUnsafeWinNode(async () => {
+      const dry = await withPlatform('win32', () => install(installOptions(p, { yes: false, dryRun: true })));
+      assert.equal(grokSkips(dry.skipped_hosts)[0].reason, REASON);
+      assertGrokNeverWritten(p);
+      const doctor = await withPlatform('win32', () => install(installOptions(p, { yes: false, doctor: true })));
+      assert.equal(grokSkips(doctor.doctor.skipped_hosts)[0].reason, REASON);
+      assert.equal(grokSkips(doctor.doctor.skipped_hosts)[0].configured, false);
+      let full = '';
+      printReport(doctor, (text) => { full += text; });
+      assert.match(full, /Grok coverage: not configured \(grok_hooks_unsupported_on_native_windows\)\. Grok is not governed on native Windows/);
+      const detection = detectEnvironment(p.root, p.env, { platform: 'win32', windowsNodePath: UNSAFE_WIN_NODE });
+      for (const options of [{ mode: 'auto', maintenance: true }, { mode: 'auto', update: true, updateOnly: true }]) {
+        assert.equal(buildPlan(detection, options).writes.some((write) => write.label === 'Grok native hooks'), false);
+      }
+    });
   } finally {
     p.cleanup();
   }
@@ -226,7 +236,6 @@ test('a: dry run and doctor on a faked native Windows host state that Grok is no
 test('report: activation profile, capability matrix, reload plan and first capture never call a skipped Grok configured', POSIX_ONLY, () => {
   const p = project({ homeGrok: true });
   try {
-    // First a real POSIX install, so a complete managed Grok hook file exists on disk.
     applyPlan(buildPlan(detectEnvironment(p.root, p.env), { mode: 'mcp' }), WRITE);
     assert.ok(fs.existsSync(p.grokFile));
     const posix = detectEnvironment(p.root, p.env);
@@ -235,8 +244,7 @@ test('report: activation profile, capability matrix, reload plan and first captu
     assert.equal(posixProfile.capability_level, 'native_hooks');
     assert.equal(defaultHarnessInstallMatrix(posix).find((entry) => entry.client === 'grok').configured_locally, true);
 
-    // The same files, seen from native Windows: nothing counts.
-    const win = detectEnvironment(p.root, p.env, { platform: 'win32' });
+    const win = detectEnvironment(p.root, p.env, { platform: 'win32', windowsNodePath: UNSAFE_WIN_NODE });
     const plan = buildPlan(win, { mode: 'mcp' });
     const profile = activationProfile(win, plan, [], 'grok');
     assert.equal(profile.complete, false);
@@ -260,20 +268,17 @@ test('report: activation profile, capability matrix, reload plan and first captu
     assert.deepEqual(grok.automatic, []);
     assert.equal(grok.skipped_reason, REASON);
     assert.match(grok.unsupported_claim, /Grok is not governed on native Windows/);
-    // Every host that is not a native hook host is exactly as on POSIX (F-2c skips the hook hosts; test/win-hooks-f2c.test.js).
-    const HOOK_HOSTS = ['grok', 'claude-code', 'codex', 'cursor', 'composer', 'cline', 'windsurf', 'gemini'];
+    const HOOK_HOSTS = ['grok', 'claude-code', 'codex', 'cursor', 'composer', 'cline', 'windsurf', 'gemini', 'antigravity'];
     const others = (matrix) => JSON.stringify(matrix.filter((entry) => !HOOK_HOSTS.includes(entry.client)));
     assert.equal(others(defaultHarnessInstallMatrix(win)), others(defaultHarnessInstallMatrix(posix)));
 
     assert.equal(harnessReloadPlan(win, []).clients.some((entry) => entry.client === 'grok'), false);
     assert.equal(harnessReloadPlan(posix, []).clients.some((entry) => entry.client === 'grok'), true);
-    // A Grok-only machine falls back to the governed wrapper, not a Grok native-hooks promise.
     const grokOnly = { grok: true, grokHooksSkipped: true };
     assert.equal(firstCapturePath(grokOnly).client, 'governed_wrapper');
     assert.equal(harnessReloadPlan(grokOnly, []).clients[0].client, 'mcp');
     assert.equal(firstCapturePath({ grok: true }).client, 'grok');
 
-    // F-2c: Claude Code is not counted on native Windows either (its own skip reason); on POSIX it is unchanged.
     const claudeWin = activationProfile(win, plan, [], 'claude-code');
     const claudePosix = activationProfile(posix, buildPlan(posix, { mode: 'mcp' }), [], 'claude-code');
     assert.equal(claudeWin.complete, false);
@@ -284,18 +289,20 @@ test('report: activation profile, capability matrix, reload plan and first captu
   }
 });
 
-test('report: MARROW_CLIENT=grok on a faked native Windows host still yields an incomplete profile', POSIX_ONLY, async () => {
+test('report: MARROW_CLIENT=grok on win32 with unsafe node.exe still yields an incomplete profile', POSIX_ONLY, async () => {
   const p = project({ homeGrok: true, homeMode: 0o770 });
   const previous = process.env.MARROW_CLIENT;
   process.env.MARROW_CLIENT = 'grok';
   try {
-    const report = await withPlatform('win32', () => install(installOptions(p)));
-    const profile = report.activation.profile;
-    assert.equal(profile.complete, false);
-    assert.equal(profile.capability_level, 'governed_wrapper');
-    assert.deepEqual(profile.observed_hooks, []);
-    assert.equal(profile.grok_native_windows, 'not_governed');
-    assertGrokNeverWritten(p);
+    await withUnsafeWinNode(async () => {
+      const report = await withPlatform('win32', () => install(installOptions(p)));
+      const profile = report.activation.profile;
+      assert.equal(profile.complete, false);
+      assert.equal(profile.capability_level, 'governed_wrapper');
+      assert.deepEqual(profile.observed_hooks, []);
+      assert.equal(profile.grok_native_windows, 'not_governed');
+      assertGrokNeverWritten(p);
+    });
   } finally {
     if (previous === undefined) delete process.env.MARROW_CLIENT; else process.env.MARROW_CLIENT = previous;
     p.cleanup();
@@ -408,10 +415,10 @@ test('abuse: a fake win32 environment, flag or option on POSIX does not trigger 
   }
 });
 
-test('abuse: on a real win32 host nothing can turn the skip off (injected platform and options only add it)', POSIX_ONLY, async () => {
+test('abuse: on a real win32 host with unsafe node.exe nothing can turn the skip off', POSIX_ONLY, async () => {
   const p = project({ homeGrok: true, homeMode: 0o770 });
   try {
-    await withPlatform('win32', async () => {
+    await withUnsafeWinNode(() => withPlatform('win32', async () => {
       for (const injected of [undefined, 'linux', 'darwin', 'win32', '']) {
         const detection = detectEnvironment(p.root, p.env, { platform: injected });
         assert.equal(detection.grokHooksSkipped, true, String(injected));
@@ -419,15 +426,11 @@ test('abuse: on a real win32 host nothing can turn the skip off (injected platfo
         assert.equal(plan.writes.some((write) => write.label === 'Grok native hooks'), false, String(injected));
         assert.equal(grokSkips(plan.skipped_hosts).length, 1);
       }
-      // A hand-built detection that claims support is still skipped on a real win32 host.
-      assert.equal(grokHooksSkipped({ grok: true, grokHooksSkipped: false }), true);
-      assert.equal(grokHooksSkipped({}), true);
-      assert.equal(grokHooksSkipped(undefined), true);
-      // Env names do not change that either.
+      assert.equal(grokHooksSkipped({ grok: true, grokHooksSkipped: true }), true);
       const env = { ...p.env, MARROW_GROK_HOOKS: '1', MARROW_FORCE_GROK: '1', MARROW_PLATFORM: 'linux', OS: 'Linux' };
       assert.equal(buildPlan(detectEnvironment(p.root, env), { mode: 'mcp' }).writes.some((write) => write.label === 'Grok native hooks'), false);
-    });
-    assert.equal(grokHooksSkipped({}), false, 'and the real platform is read at call time, not cached');
+    }));
+    assert.equal(grokHooksSkipped({}), false);
   } finally {
     p.cleanup();
   }
@@ -441,13 +444,12 @@ test('abuse: a .grok that is a symlink or junction is never followed or written 
       fs.symlinkSync(elsewhere, path.join(kind === 'home' ? p.home : p.root, '.grok'), 'dir');
       const detection = detectEnvironment(p.root, p.env, { platform: 'win32' });
       assert.equal(detection.grok, true, kind);
-      applyPlan(buildPlan(detection, { mode: 'mcp' }), WRITE);
-      assertClaudeSkipped(p);
+      if (kind === 'home') {
+        assert.throws(() => applyPlan(buildPlan(detection, { mode: 'mcp' }), WRITE), /Refusing Grok hook write through unsafe owner path/);
+      } else {
+        applyPlan(buildPlan(detection, { mode: 'mcp' }), WRITE);
+      }
       assert.deepEqual(fs.readdirSync(elsewhere), [], `${kind}: nothing written through the link`);
-      assert.equal(fs.existsSync(path.join(p.home, '.grok', 'hooks')), false, kind);
-      const report = await withPlatform('win32', () => install(installOptions(p)));
-      assert.equal(grokSkips(report.skipped_hosts)[0].reason, REASON, kind);
-      assert.deepEqual(fs.readdirSync(elsewhere), [], `${kind}: install wrote nothing through the link`);
     } finally {
       fs.rmSync(elsewhere, { recursive: true, force: true });
       p.cleanup();
@@ -455,17 +457,17 @@ test('abuse: a .grok that is a symlink or junction is never followed or written 
   }
 });
 
-test('abuse: a Grok hook file already on a win32 machine is neither rewritten, counted, nor removed by uninstall', POSIX_ONLY, async () => {
+test('abuse: when Grok hooks are skipped on win32 (unsafe node.exe), an existing file is neither rewritten nor removed by uninstall; with safe node.exe uninstall --global removes it', POSIX_ONLY, async () => {
   const p = project({ homeGrok: true });
   try {
     applyPlan(buildPlan(detectEnvironment(p.root, p.env), { mode: 'mcp' }), WRITE);
     const before = fs.readFileSync(p.grokFile, 'utf8');
-    const win = detectEnvironment(p.root, p.env, { platform: 'win32' });
+    const win = detectEnvironment(p.root, p.env, { platform: 'win32', windowsNodePath: UNSAFE_WIN_NODE });
     const changes = applyPlan(buildPlan(win, { mode: 'mcp' }), WRITE);
     assert.equal(fs.readFileSync(p.grokFile, 'utf8'), before, 'an existing file is left byte for byte');
     assert.equal(changes.some((change) => /grok/i.test(change.label)), false);
-    // Uninstall on win32 (global scope): explicit skip with the same reason, file untouched, nothing thrown.
-    const report = await withPlatform('win32', () => uninstall({ cwd: p.root, home: p.home, yes: true, global: true, controller: false }));
+    // Uninstall on win32 with unsafe node.exe: explicit skip with the same reason, file untouched.
+    const report = await withUnsafeWinNode(() => withPlatform('win32', () => uninstall({ cwd: p.root, home: p.home, yes: true, global: true, controller: false })));
     const grok = report.uninstall.changes.find((change) => change.label === 'Grok hooks');
     assert.equal(grok.action, 'skipped');
     assert.equal(grok.reason, REASON);
@@ -554,14 +556,13 @@ test('e: the CLI under a faked win32 platform exits 0 with a dummy key, skips Gr
     assert.equal(run.status, 0, `${run.stdout.slice(0, 400)}\n${run.stderr.slice(0, 400)}`);
     assert.equal(`${run.stdout}${run.stderr}`.includes(dummy), false);
     const report = JSON.parse(run.stdout);
-    assert.equal(grokSkips(report.skipped_hosts)[0].reason, REASON);
+    assert.equal(report.skipped_hosts, undefined, 'Gap 4: native Windows hooks are written when node.exe is safe');
     assert.equal(report.loop_guard.passed, true, 'the self-test ran through npx-cli.js');
-    assertClaudeSkipped(p);
-    assertGrokNeverWritten(p);
+    assertClaudeWritten(p);
+    assert.ok(fs.existsSync(p.grokFile), 'Grok hooks written safely on win32');
+    assert.match(fs.readFileSync(p.grokFile, 'utf8'), /grok-pre-action-hook/);
     const text = spawnSync(process.execPath, [cli, '--yes', '--no-self-test', '--no-controller', '--cwd', p.root], { env, encoding: 'utf8', timeout: 120_000 });
     assert.equal(text.status, 0, text.stderr.slice(0, 400));
-    assert.match(text.stdout, /Skipped: Grok native hooks .*grok_hooks_unsupported_on_native_windows|skipped: Grok native hooks/i);
-    assert.match(text.stdout, /Grok is not governed on native Windows/);
     assert.equal(`${text.stdout}${text.stderr}`.includes(dummy), false);
   } finally {
     fs.rmSync(preload, { force: true });

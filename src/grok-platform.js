@@ -16,7 +16,7 @@ const GROK_WINDOWS_SKIP_LABEL = 'Grok native hooks';
 const GROK_WINDOWS_SKIP_NOTICE = 'Grok is not governed on native Windows: Marrow cannot prove that the Grok hook folder is private there, so it did not write the Grok native hooks and does not count Grok as covered. No other host is affected. The governed wrapper (npx @getmarrow/install run -- <command>) remains an explicit bounded fallback for Grok commands.';
 
 function grokHooksSkipped(detection) {
-  return process.platform === 'win32' || detection?.grokHooksSkipped === true;
+  return detection?.grokHooksSkipped === true;
 }
 
 module.exports = {

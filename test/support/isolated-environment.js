@@ -61,7 +61,7 @@ for (const name of Object.keys(process.env)) {
 // must not depend on what this machine has installed. A PATH directory holding one is replaced
 // by a directory of links to everything else in it, because node, npm and npx often live next
 // to `claude`.
-const HARNESS_EXECUTABLES = ['hermes', 'claude', 'agy', 'gemini', 'cursor', 'codex', 'windsurf'];
+const HARNESS_EXECUTABLES = ['hermes', 'claude', 'agy', 'gemini', 'cursor', 'codex', 'windsurf', 'openclaw', 'pi', 'opencode', 'zed'];
 const pathShimRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'marrow-install-test-path-'));
 process.env.PATH = String(process.env.PATH || '').split(path.delimiter).map((directory, index) => {
   if (!directory || !HARNESS_EXECUTABLES.some((name) => fs.existsSync(path.join(directory, name)))) return directory;

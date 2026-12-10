@@ -162,7 +162,23 @@ test('S4 on a simulated win32 and on posix the keyless doctor keeps every warnin
     for (const line of full.split('\n').filter((entry) => entry.startsWith('- ') && report.warnings.includes(entry.slice(2)))) assert.ok(short.includes(line), `${platform}: ${line.slice(0, 60)} kept`);
     assert.equal(count(short, NEXT), 1, short);
     assert.ok(short.includes(EARLY) && short.includes('Seatbelt:') && fixCommands(short) === 1, short);
-    if (platform === 'win32') assert.ok(short.includes('host coverage not configured'), short);
+    if (platform === 'win32') {
+      assert.ok(short.includes('missing hooks/config: Claude Code MCP passive hooks'), short);
+      // When win32 hooks are skipped (unsafe node.exe path), keyless doctor still reports host coverage not configured.
+      const prevExec = process.execPath;
+      process.execPath = '\\\\server\\share\\node.exe';
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      let skippedReport;
+      try {
+        skippedReport = await install({ cwd: w.proj, home: w.home, mode: 'mcp', selfTest: false, loopGuardSelfTest: false, apiKey: '', baseUrl: 'https://api.getmarrow.ai', agentId: 'keyless-fixture', controller: false, processCommands: [], mcpRegistryMetadata: null, yes: false, dryRun: false, doctor: true, seatbeltStatus: true, seatbeltStatusTimeoutMs: 4000, seatbeltStatusCommand: { command: process.execPath === '\\\\server\\share\\node.exe' ? prevExec : process.execPath, args: ['-e', `process.stdout.write(${seatbelt})`] } });
+      } finally {
+        process.execPath = prevExec;
+        Object.defineProperty(process, 'platform', original);
+      }
+      let skippedShort = '';
+      printKeylessDoctor(skippedReport, (text) => { skippedShort += text; });
+      assert.ok(skippedShort.includes('host coverage not configured'), skippedShort);
+    }
   }
 });
 function claudePlugin(w) {

@@ -91,10 +91,11 @@ const DENY_VALUES = Object.freeze(['exit2', 'json']);
 // Why a host is not decided (the `reason` of a decision; internal, the public skip text is windowsHookNotice).
 const DECISION_STATUSES = Object.freeze(['skipped', 'ready_owner_decision', 'form_decided']);
 
-// marrow-install writes no Windows form yet (src/installer.js has no path to windowsHookCommand): a decided form is not used, so a
-// data change alone can never make the installer write the 0.1.73 inline form (over 8191 characters, open in cmd.exe) on win32.
-// Wiring a writer is a separate, audited change that flips this with its own tests.
-const WINDOWS_FORM_WRITER_WIRED = false;
+// Gap 4: native Windows hook writer is wired (short digest-verified launcher & shims in
+// ~/.marrow/runtime/launcher/ for JSON-hook hosts, and PowerShell .ps1 scripts for Cline).
+// A host falls back to the explicit skip only when no safe absolute Windows node.exe path
+// is available (detection.windowsHooksSkipped === true).
+const WINDOWS_FORM_WRITER_WIRED = true;
 
 // The longest cmd.exe-style command line windowsHookCommand can write (its WINDOWS_HOOK_MAX cap, wrapped as `cmd.exe /d /s /c "<text>"`).
 function longestCommandLine() {
@@ -163,12 +164,13 @@ const DEFAULT_TABLES = Object.freeze({ matrix: FORM_MATRIX, bounds: CELL_LENGTH_
 // carry it); `guard` (a node script that spawns the entrypoint), `wrapper` (an `sh -c` script) and `script` (a hook file) have no
 // short Windows form, so those hosts need a short entry before evidence can matter.
 const HOST_FACTS = [
-  { client: 'claude-code', host: 'Claude Code', label: 'Claude Code MCP passive hooks', detected: 'claudeCode', path: 'claudeSettings', candidate: 'plain' },
-  { client: 'codex', host: 'Codex', label: 'Codex native hooks', detected: 'codex', path: 'codexHooks', candidate: 'plain' },
-  { client: 'cursor', host: 'Cursor', label: 'Cursor native hooks', detected: 'cursor', path: 'cursorHooks', candidate: 'guard' },
-  { client: 'cline', host: 'Cline', label: 'Cline native hooks', detected: 'cline', path: 'clinePreToolUseHook', candidate: 'script' },
-  { client: 'windsurf', host: 'Windsurf', label: 'Windsurf native hooks', detected: 'windsurf', path: 'windsurfHooks', candidate: 'wrapper' },
-  { client: 'gemini', host: 'Gemini CLI', label: 'Gemini CLI native hooks', detected: 'gemini', path: 'geminiSettings', candidate: 'wrapper' },
+  { client: 'claude-code', host: 'Claude Code', label: 'Claude Code MCP passive hooks', detected: 'claudeCode', path: 'claudeSettings', candidate: 'plain', windowsNativeForm: 'cmd' },
+  { client: 'codex', host: 'Codex', label: 'Codex native hooks', detected: 'codex', path: 'codexHooks', candidate: 'plain', windowsNativeForm: 'cmd' },
+  { client: 'cursor', host: 'Cursor', label: 'Cursor native hooks', detected: 'cursor', path: 'cursorHooks', candidate: 'guard', windowsNativeForm: 'cmd-shim' },
+  { client: 'cline', host: 'Cline', label: 'Cline native hooks', detected: 'cline', path: 'clinePreToolUseHook', candidate: 'script', windowsNativeForm: 'ps1' },
+  { client: 'windsurf', host: 'Windsurf', label: 'Windsurf native hooks', detected: 'windsurf', path: 'windsurfHooks', candidate: 'wrapper', windowsNativeForm: 'cmd-shim' },
+  { client: 'gemini', host: 'Gemini CLI', label: 'Gemini CLI native hooks', detected: 'gemini', path: 'geminiSettings', candidate: 'wrapper', windowsNativeForm: 'cmd-shim' },
+  { client: 'antigravity', host: 'Antigravity CLI', label: 'Antigravity CLI native hooks', detected: 'antigravityCli', path: 'antigravityHooks', candidate: 'plain', windowsNativeForm: 'cmd' },
 ];
 
 // The decision with the module's own tables. A caller cannot pass tables here: only the frozen constants above are consulted.
@@ -198,7 +200,9 @@ const WINDOWS_HOOK_HOSTS = Object.freeze(HOST_FACTS.map((entry) => {
 }));
 
 function windowsHooksSkipped(detection) {
-  return process.platform === 'win32' || detection?.windowsHooksSkipped === true;
+  if (detection?.windowsHooksSkipped === true) return true;
+  if (WINDOWS_FORM_WRITER_WIRED) return false;
+  return process.platform === 'win32';
 }
 
 function windowsHookNotice(host) {
@@ -218,10 +222,15 @@ function windowsHookWriteSkipped(detection, client) {
   return Boolean(windowsHookHost(detection, client));
 }
 
+function hostDetected(detection, entry) {
+  if (entry.detected === 'antigravityCli') return Boolean(detection.antigravityCli ?? detection.antigravity);
+  return Boolean(detection[entry.detected]);
+}
+
 // What a skipped host is reported as (plan, install report, doctor). Never `configured`.
 function windowsHookSkipEntries(detection) {
   if (!windowsHooksSkipped(detection)) return [];
-  return WINDOWS_HOOK_HOSTS.filter((entry) => hostSkipped(entry) && detection[entry.detected]).map((entry) => ({
+  return WINDOWS_HOOK_HOSTS.filter((entry) => hostSkipped(entry) && hostDetected(detection, entry)).map((entry) => ({
     host: entry.host,
     label: entry.label,
     path: detection.paths[entry.path],

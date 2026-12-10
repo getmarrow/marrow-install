@@ -74,9 +74,11 @@ test('L-1 I-1: the route sentence is the ruled text, plain ASCII, one constant',
   assert.match(windowsHookNotice('Codex'), /^Codex is not governed by native hooks on native Windows/);
 });
 
-test('L-1 I-1: on simulated win32 the printed report, next: line, doctor text, summary and every skipped_hosts[].message (Grok too) carry the neutral item-21 line and no plugin route', POSIX_ONLY, async () => {
+test('L-1 I-1: when Windows hooks are skipped (unsafe node.exe path), the printed report, next: line, doctor text, summary and every skipped_hosts[].message (Grok too) carry the neutral item-21 line and no plugin route', POSIX_ONLY, async () => {
   const p = project();
+  const originalExecPath = process.execPath;
   try {
+    process.execPath = '\\\\server\\share\\node.exe';
     for (const mode of ['mcp', 'both']) {
       const report = await withPlatform('win32', () => install(installOptions(p, { mode })));
       assert.deepEqual(report.skipped_hosts.map((entry) => entry.host), HOSTS, mode);
@@ -114,6 +116,7 @@ test('L-1 I-1: on simulated win32 the printed report, next: line, doctor text, s
     const dry = await withPlatform('win32', () => install(installOptions(p, { yes: false, dryRun: true })));
     for (const entry of dry.skipped_hosts) assert.equal(entry.message.endsWith(` ${ROUTE}`), true, entry.host);
   } finally {
+    process.execPath = originalExecPath;
     p.cleanup();
   }
 });
