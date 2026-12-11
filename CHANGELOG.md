@@ -2,6 +2,16 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.90
+
+v0.1.90. The MCP pin: v0.1.90 installs MCP `3.9.124` (source `e25cf07145a0b0458fc2b1a0439fbab7196ff0fc`, packed integrity `sha512-3dkEjitOZR0W4R8ZQquJjv/NVCgeraED+GWiZ0dhlYoQsKIAvDG0WSntVEaxCeS06SxwaWbrjgeg1hEVYSwLgA==`) and SDK `3.9.0` (packed integrity `sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==`).
+
+- **MCP 3.9.124, SDK 3.9.0.** Repins `@getmarrow/mcp@3.9.124` and updates the recommended `@getmarrow/sdk` pin from `3.8.1` to `3.9.0`.
+- **Preflight auth check on `control enable`.** Verifies the resolved `MARROW_API_KEY` (process env or owner-only `~/.marrow/env`) before re-enabling local control. Refuses missing/unusable keys or HTTP `401` rejections with exact remediation (`npx -y @getmarrow/install@latest activate` or `--force`) without printing key bytes, warns while still allowing enable on transient network outages, and supports `--offline` and `--force`.
+- **Lifecycle spool backlog surfacing in `doctor` and `update`.** Inspects `~/.marrow/spool/mcp-*.json` (read-only, bounded, owner-only/symlink-safe) and warns whenever failed dead-letter events exist or a spool file reaches 80% capacity (`>= 800/1000`), with exact remediation (`npx -y --package=@getmarrow/mcp@latest marrow-mcp drain-spool`).
+- **No cross-host `MARROW_FLEET_AGENT_ID` poisoning & preserved Gap-2 env vars.** `update` and `--repair` without an explicit `--agent-id` no longer propagate an inherited `process.env.MARROW_FLEET_AGENT_ID` across other hosts or managed roots, and now preserve existing `MARROW_FLEET_AGENT_ID`, `MARROW_TOOL_PROFILE`, and safe operator env vars in VS Code, OpenCode, Zed (JSONC), and Continue.dev configs.
+- **Explicit `MARROW_CLIENT` tags.** Generated MCP configs now set `MARROW_CLIENT` for Antigravity CLI/IDE (`antigravity`), OpenClaw (`openclaw`), Pi (`pi`), Roo Code (`roo-code`), and Kilo Code (`kilo-code`), while keeping `.cursor/mcp.json` strictly within Cursor's own-server identity keys.
+
 ## v0.1.89
 
 v0.1.89. The MCP pin: v0.1.89 installs MCP `3.9.123` (source `847a876889b112959a53c9d30ad9cffc29a20e17`, packed integrity `sha512-Xejfu45ZuoAP6jBrhiejEW2OOYV5PZPcN1+eTktQ+CnBp0/Eo3qRAbnnxgwSKzvvj72FGLdrvzM2VXllJtchmw==`) and SDK `3.8.1` (packed integrity `sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==`).
