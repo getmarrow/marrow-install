@@ -77,6 +77,8 @@ const {
 const {
   continueMcpYaml,
   isMarrowContinueYaml,
+  parseContinueMcpEnv,
+  parseJsoncObject,
   planZedContextServersConfig,
   upsertOpenCodeMcpObject,
   upsertVscodeMcpObject,
@@ -3552,6 +3554,9 @@ function upsertMcpServerConfig(filePath, options = {}) {
     if (allowlist.agentIds.has(existingAgentId)) {
       keptAgentId = existingAgentId;
       recordAgentId = recorded?.MARROW_FLEET_AGENT_ID === existingAgentId ? existingAgentId : '';
+    } else if (!explicit && options.preserveExistingAgentId === true) {
+      keptAgentId = existingAgentId;
+      recordAgentId = recorded?.MARROW_FLEET_AGENT_ID === existingAgentId ? existingAgentId : '';
     }
     else if (!explicit && recordState === 'valid' && recorded?.MARROW_FLEET_AGENT_ID === existingAgentId) {
       keptAgentId = existingAgentId;
@@ -3581,6 +3586,7 @@ function upsertMcpServerConfig(filePath, options = {}) {
   // .cursor/mcp.json strictly within own-server-identity SERVER_ENV_KEYS.
   const isCursorMcp = /(?:^|[\\/])\.cursor[\\/]mcp\.json$/i.test(filePath);
   if (!isCursorMcp) {
+    if (options.defaultClient) env.MARROW_CLIENT = options.defaultClient;
     const SAFE_MCP_ENV_KEYS = new Set([
       'MARROW_CLIENT',
       'MARROW_PASSIVE_TOKEN_USAGE',
@@ -3608,6 +3614,7 @@ function upsertMcpServerConfig(filePath, options = {}) {
       if (typeof value !== 'string') continue;
       const upper = key.toUpperCase();
       if (upper === 'MARROW_API_KEY' || upper === 'MARROW_KEY') continue;
+      if (key === 'MARROW_CLIENT' && !value.trim()) continue;
       if (SAFE_MCP_ENV_KEYS.has(key) || (isHomeConfig && HOME_ONLY_MCP_ENV_KEYS.has(key))) {
         env[key] = value;
       }
@@ -3630,13 +3637,36 @@ function upsertMcpServerConfig(filePath, options = {}) {
 }
 
 function buildMcpLaunchAndEnv(filePath, existingEnv, options = {}) {
+  const existingEnvObj = existingEnv && typeof existingEnv === 'object' && !Array.isArray(existingEnv)
+    ? existingEnv
+    : {};
+  const concrete = (value) => {
+    const text = typeof value === 'string' ? value.trim() : '';
+    return text && !MCP_ENV_PLACEHOLDER_RE.test(text) ? text : '';
+  };
+  const allowlist = options.allowlist || identityAllowlist();
   const configuredBaseUrl = String(options.baseUrl || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL;
+  const existingBaseUrl = concrete(existingEnvObj.MARROW_BASE_URL);
+  const baseUrl = existingBaseUrl && existingBaseUrl !== configuredBaseUrl && allowlist.baseUrls.has(existingBaseUrl)
+    ? existingBaseUrl
+    : configuredBaseUrl;
   const agentId = String(options.agentId || '').trim();
-  const existingProfile = resolveToolProfile(existingEnv?.MARROW_TOOL_PROFILE).configured_profile;
+  const explicit = options.explicitAgentId === true;
+  const derivedAgentIds = new Set(Array.isArray(options.derivedAgentIds) ? options.derivedAgentIds : []);
+  const existingAgentId = concrete(existingEnvObj.MARROW_FLEET_AGENT_ID);
+  let keptAgentId = agentId;
+  if (explicit && agentId) {
+    keptAgentId = agentId;
+  } else if (existingAgentId && !derivedAgentIds.has(existingAgentId)) {
+    keptAgentId = existingAgentId;
+  } else if (options.preserveExistingAgentId === true) {
+    keptAgentId = '';
+  }
+  const existingProfile = resolveToolProfile(existingEnvObj.MARROW_TOOL_PROFILE).configured_profile;
   const requestedProfile = resolveToolProfile(options.toolProfile).configured_profile;
   const configuredProfile = requestedProfile === 'unset' ? existingProfile : requestedProfile;
-  const env = { MARROW_BASE_URL: configuredBaseUrl };
-  if (agentId) env.MARROW_FLEET_AGENT_ID = agentId;
+  const env = { MARROW_BASE_URL: baseUrl };
+  if (keptAgentId) env.MARROW_FLEET_AGENT_ID = keptAgentId;
   if (configuredProfile !== 'unset') env.MARROW_TOOL_PROFILE = configuredProfile;
   if (options.defaultClient) env.MARROW_CLIENT = options.defaultClient;
   const SAFE_MCP_ENV_KEYS = new Set([
@@ -3649,12 +3679,26 @@ function buildMcpLaunchAndEnv(filePath, existingEnv, options = {}) {
     'MARROW_REQUIRE_OUTCOME_CLOSURE',
     'MARROW_PASSIVE_BRIEF',
   ]);
-  if (existingEnv && typeof existingEnv === 'object' && !Array.isArray(existingEnv)) {
-    for (const [key, value] of Object.entries(existingEnv)) {
-      if (typeof value !== 'string') continue;
-      const upper = key.toUpperCase();
-      if (upper === 'MARROW_API_KEY' || upper === 'MARROW_KEY') continue;
-      if (SAFE_MCP_ENV_KEYS.has(key)) env[key] = value;
+  const HOME_ONLY_MCP_ENV_KEYS = new Set([
+    'MARROW_ENFORCEMENT_MODE',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+  ]);
+  const homeBase = options.home ? path.resolve(options.home) : (options.preRecordScope?.home ? path.resolve(options.preRecordScope.home) : '');
+  const resolvedDir = filePath ? path.dirname(path.resolve(filePath)) : '';
+  const isHomeConfig = Boolean(homeBase && resolvedDir) && (
+    resolvedDir === homeBase
+    || resolvedDir === path.join(homeBase, '.config', 'opencode')
+    || resolvedDir === path.join(homeBase, '.config', 'zed')
+  );
+  for (const [key, value] of Object.entries(existingEnvObj)) {
+    if (typeof value !== 'string') continue;
+    const upper = key.toUpperCase();
+    if (upper === 'MARROW_API_KEY' || upper === 'MARROW_KEY') continue;
+    if (key === 'MARROW_CLIENT' && !value.trim()) continue;
+    if (SAFE_MCP_ENV_KEYS.has(key) || (isHomeConfig && HOME_ONLY_MCP_ENV_KEYS.has(key))) {
+      env[key] = value;
     }
   }
   const serverVersion = compatibleMcpTargetVersion(options.mcpVersion) ? options.mcpVersion : MCP_ADAPTER_VERSION;
@@ -3682,7 +3726,9 @@ function upsertOpenCodeMcpConfig(filePath, options = {}) {
 }
 
 function planZedSettingsWrite(beforeText, filePath, options = {}) {
-  const { launch, env } = buildMcpLaunchAndEnv(filePath, null, { ...options, defaultClient: 'zed' });
+  const parsed = parseJsoncObject(beforeText);
+  const existingEnv = !parsed.error ? parsed.object?.context_servers?.marrow?.command?.env : null;
+  const { launch, env } = buildMcpLaunchAndEnv(filePath, existingEnv, { ...options, defaultClient: 'zed' });
   return {
     plan: planZedContextServersConfig(beforeText, { launch, env }),
     manualBlock: zedManualBlock({ launch, env }),
@@ -4216,10 +4262,12 @@ function buildPlan(detection, options) {
       home: detection.home,
     };
     mcpConfigOptions.explicitAgentId = options.agentIdFromArg === true && Boolean(agentId);
+    if (options.preserveExistingAgentId === true) mcpConfigOptions.preserveExistingAgentId = true;
   }
   const mcpConfigWrite = (filePath, label, extra = {}) => {
-    const write = { type: 'json-transform', path: filePath, label, identityDivergence: [], identityKept: [], ...extra };
-    const targetOptions = extra.root && identityRecordKey(extra.root) === identityRecordKey(detection.home) && mcpConfigOptions.preRecordScope
+    const { defaultClient, ...writeExtra } = extra;
+    const write = { type: 'json-transform', path: filePath, label, identityDivergence: [], identityKept: [], ...writeExtra };
+    const targetOptions = writeExtra.root && identityRecordKey(writeExtra.root) === identityRecordKey(detection.home) && mcpConfigOptions.preRecordScope
       ? { ...mcpConfigOptions, preRecordScope: { homeScope: true, home: detection.home } }
       : mcpConfigOptions;
     write.transform = (target) => {
@@ -4228,6 +4276,7 @@ function buildPlan(detection, options) {
       write.identityRecordInvalid = false;
       return retarget(upsertMcpServerConfig(target, {
         ...targetOptions,
+        ...(defaultClient ? { defaultClient } : {}),
         mcpVersion: mcpTargetVersion,
         mcpIntegrity: mcpTargetIntegrity,
         hookPlatform,
@@ -4380,6 +4429,7 @@ function buildPlan(detection, options) {
           writes.push(mcpConfigWrite(detection.paths.antigravityMcp, 'Antigravity MCP server config', {
             root: antigravityMcpInRoot ? detection.root : detection.home,
             mode: 0o600,
+            defaultClient: 'antigravity',
           }));
         }
       }
@@ -4388,6 +4438,7 @@ function buildPlan(detection, options) {
       writes.push(mcpConfigWrite(detection.paths.antigravityIdeMcp, 'Antigravity IDE MCP server config', {
         root: detection.home,
         mode: 0o600,
+        defaultClient: 'antigravity',
       }));
     }
     if (detection.grok && options.skipHomeConfigs !== true && !grokHooksSkipped(detection)) {
@@ -4441,6 +4492,7 @@ function buildPlan(detection, options) {
         writes.push(mcpConfigWrite(detection.paths.openclawJson, 'OpenClaw MCP server config', {
           root: openclawRoot,
           ...(openclawInRoot ? {} : { mode: 0o600 }),
+          defaultClient: 'openclaw',
         }));
       }
     }
@@ -4450,6 +4502,7 @@ function buildPlan(detection, options) {
         writes.push(mcpConfigWrite(detection.paths.piMcp, 'Pi MCP server config', {
           root: piInRoot ? detection.root : detection.home,
           ...(piInRoot ? {} : { mode: 0o600 }),
+          defaultClient: 'pi',
         }));
       }
     }
@@ -4485,10 +4538,14 @@ function buildPlan(detection, options) {
       }
     }
     if (detection.rooCode && detection.paths.rooMcp) {
-      writes.push(mcpConfigWrite(detection.paths.rooMcp, 'Roo Code MCP server config'));
+      writes.push(mcpConfigWrite(detection.paths.rooMcp, 'Roo Code MCP server config', {
+        defaultClient: 'roo-code',
+      }));
     }
     if (detection.kiloCode && detection.paths.kiloMcp) {
-      writes.push(mcpConfigWrite(detection.paths.kiloMcp, 'Kilo Code MCP server config'));
+      writes.push(mcpConfigWrite(detection.paths.kiloMcp, 'Kilo Code MCP server config', {
+        defaultClient: 'kilo-code',
+      }));
     }
     if (detection.zed && detection.paths.zedSettings) {
       const zedInRoot = isWithin(detection.root, detection.paths.zedSettings);
@@ -4520,11 +4577,15 @@ function buildPlan(detection, options) {
     if (detection.continueDev && detection.paths.continueMcp) {
       const continueInRoot = isWithin(detection.root, detection.paths.continueMcp);
       if (continueInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true)) {
+        const existingContinueEnv = parseContinueMcpEnv(safeRead(detection.paths.continueMcp));
         const continueContent = continueMcpYaml({
           version: mcpTargetVersion,
           baseUrl,
           agentId,
           toolProfile: resolveToolProfile(options.toolProfile).configured_profile,
+          existingEnv: existingContinueEnv,
+          explicitAgentId: mcpConfigOptions.explicitAgentId === true,
+          preserveExistingAgentId: mcpConfigOptions.preserveExistingAgentId === true,
         });
         writes.push({
           type: 'owned-yaml',
@@ -6514,6 +6575,10 @@ function printReport(report, sink) {
       if (configurations.ahead_unverified_versions.length) out(`- unverified-ahead MCP configuration: ${configurations.ahead_unverified_versions.join(', ')}\n`);
       if (configurations.automatic_repair_suppressed) out('- automatic MCP configuration repair: suppressed pending official registry verification\n');
     }
+    if (report.doctor.lifecycle_spool?.attention_required) {
+      const sp = report.doctor.lifecycle_spool;
+      out(`- lifecycle spool backlog: ${sp.failed} failed${sp.auth_failed ? ` (${sp.auth_failed} auth-rejected)` : ''}, ${sp.pending} pending (max file ${sp.max_file_events}/${sp.capacity}). Fix: ${sp.exact_fix}\n`);
+    }
     if (report.doctor.recommendedFix) out(`- recommended fix: ${report.doctor.recommendedFix}\n`);
     if (report.doctor.mcp_update_required) {
       out(`- restart once after update: ${report.doctor.restart_instruction}\n`);
@@ -6708,7 +6773,8 @@ function refreshHomeManagedConfigs(home, options = {}) {
   });
   const retarget = (value) => retargetMcpPackageSpec(value, mcpTargetVersion);
   const baseUrl = String(options.baseUrl || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL;
-  const agentId = String(options.agentId || '').trim();
+  const explicitAgentId = options.agentIdFromArg === true;
+  const agentId = explicitAgentId ? String(options.agentId || '').trim() : '';
   const mcpConfigOptions = {
     agentId,
     baseUrl,
@@ -6717,7 +6783,8 @@ function refreshHomeManagedConfigs(home, options = {}) {
     allowlist: options.identityAllowlist || identityAllowlist(),
     identityRecord: readIdentityRecord(resolvedHome),
     preRecordScope: { homeScope: true, home: resolvedHome },
-    explicitAgentId: options.agentIdFromArg === true && Boolean(agentId),
+    explicitAgentId: explicitAgentId && Boolean(agentId),
+    preserveExistingAgentId: !explicitAgentId,
     mcpVersion: mcpTargetVersion,
     mcpIntegrity: mcpTargetIntegrity,
     hookPlatform,
@@ -6733,13 +6800,15 @@ function refreshHomeManagedConfigs(home, options = {}) {
     if (wasHandled(filePath)) return;
     const raw = safeFileText(filePath);
     if (!raw || !MARROW_MANAGED_TEXT_RE.test(raw)) return;
-    const write = { type: 'json-transform', path: filePath, root: resolvedHome, label, identityDivergence: [], identityKept: [], ...extra };
+    const { defaultClient, ...writeExtra } = extra;
+    const write = { type: 'json-transform', path: filePath, root: resolvedHome, label, identityDivergence: [], identityKept: [], ...writeExtra };
     write.transform = (targetPath) => {
       write.identityDivergence = [];
       write.identityKept = [];
       write.identityRecordInvalid = false;
       return retarget(upsertMcpServerConfig(targetPath, {
         ...mcpConfigOptions,
+        ...(defaultClient ? { defaultClient } : {}),
         onDivergence: (divergence) => write.identityDivergence.push(divergence),
         onKept: (kept) => write.identityKept.push(kept),
         onRecordInvalid: () => { write.identityRecordInvalid = true; },
@@ -6783,10 +6852,10 @@ function refreshHomeManagedConfigs(home, options = {}) {
   // ~/.openclaw/openclaw.json, ~/.pi/agent/mcp.json
   addMcpConfig(path.join(resolvedHome, '.cursor', 'mcp.json'), 'Home Cursor MCP server config');
   addMcpConfig(path.join(resolvedHome, '.mcp.json'), 'Home MCP server config');
-  addMcpConfig(path.join(resolvedHome, '.gemini', 'config', 'mcp_config.json'), 'Home Antigravity MCP server config', { mode: 0o600 });
-  addMcpConfig(path.join(resolvedHome, '.gemini', 'antigravity', 'mcp_config.json'), 'Home Antigravity IDE MCP server config', { mode: 0o600 });
-  addMcpConfig(path.join(resolvedHome, '.openclaw', 'openclaw.json'), 'Home OpenClaw MCP server config', { mode: 0o600 });
-  addMcpConfig(path.join(resolvedHome, '.pi', 'agent', 'mcp.json'), 'Home Pi MCP server config', { mode: 0o600 });
+  addMcpConfig(path.join(resolvedHome, '.gemini', 'config', 'mcp_config.json'), 'Home Antigravity MCP server config', { mode: 0o600, defaultClient: 'antigravity' });
+  addMcpConfig(path.join(resolvedHome, '.gemini', 'antigravity', 'mcp_config.json'), 'Home Antigravity IDE MCP server config', { mode: 0o600, defaultClient: 'antigravity' });
+  addMcpConfig(path.join(resolvedHome, '.openclaw', 'openclaw.json'), 'Home OpenClaw MCP server config', { mode: 0o600, defaultClient: 'openclaw' });
+  addMcpConfig(path.join(resolvedHome, '.pi', 'agent', 'mcp.json'), 'Home Pi MCP server config', { mode: 0o600, defaultClient: 'pi' });
 
   const homeOpencode = path.join(resolvedHome, '.config', 'opencode', 'opencode.json');
   if (!wasHandled(homeOpencode)) {
@@ -6832,6 +6901,9 @@ function refreshHomeManagedConfigs(home, options = {}) {
           baseUrl,
           agentId,
           toolProfile: resolveToolProfile(options.toolProfile).configured_profile,
+          existingEnv: parseContinueMcpEnv(raw),
+          explicitAgentId: mcpConfigOptions.explicitAgentId === true,
+          preserveExistingAgentId: mcpConfigOptions.preserveExistingAgentId === true,
         }),
         isManaged: isMarrowContinueYaml,
         conflict_fix: `Marrow left ${homeContinue} unchanged.`,
@@ -7024,8 +7096,11 @@ function refreshManagedRoots(home, currentRoot, options = {}) {
         USERPROFILE: home,
       });
       if (realFolder(otherDetection.root) !== otherReal) continue;
+      const explicitAgentId = options.agentIdFromArg === true;
       const otherPlan = buildPlan(otherDetection, {
         ...options,
+        agentId: explicitAgentId ? options.agentId : '',
+        preserveExistingAgentId: !explicitAgentId,
         cwd: otherRoot,
         home,
         update: true,
@@ -7113,6 +7188,169 @@ function mcpRuntimeReport(runtime, { legacyNpxHooks = [], switchIgnored = false 
     needs_repair: !verified || legacyNpxHooks.length > 0,
     ...(switchIgnored ? { local_runtime_switch: 'ignored' } : {}),
   };
+}
+
+const LIFECYCLE_SPOOL_MAX_FILES = 128;
+const LIFECYCLE_SPOOL_MAX_DIR_ENTRIES = 1024;
+const LIFECYCLE_SPOOL_MAX_BYTES = 2 * 1024 * 1024;
+const LIFECYCLE_SPOOL_CAPACITY = 1000;
+const LIFECYCLE_SPOOL_NEAR_CAPACITY = 800;
+const LIFECYCLE_SPOOL_FILE_RE = /^mcp-[A-Za-z0-9._-]+\.json$/;
+const LIFECYCLE_SPOOL_DRAIN_FIX = 'npx -y --package=@getmarrow/mcp@latest marrow-mcp drain-spool';
+
+// Read-only, bounded inspection of ~/.marrow/spool/mcp-*.json for doctor and update.
+// Respects owner-only permissions and symlink safety; never mutates spool files or prints event payloads.
+function inspectLifecycleSpool(home, options = {}) {
+  const empty = {
+    inspected: false,
+    files: 0,
+    pending: 0,
+    failed: 0,
+    auth_failed: 0,
+    server_owned: 0,
+    total_events: 0,
+    max_file_events: 0,
+    capacity: LIFECYCLE_SPOOL_CAPACITY,
+    near_capacity_files: 0,
+    skipped_files: 0,
+    attention_required: false,
+    exact_fix: null,
+  };
+  if (!home) return empty;
+  const resolvedHome = path.resolve(home);
+  const marrowDir = path.join(resolvedHome, '.marrow');
+  const spoolDir = path.join(marrowDir, 'spool');
+  const checkPlatform = options.platform || process.platform;
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  let realHome;
+  try {
+    const homeStat = fs.lstatSync(resolvedHome);
+    if (!homeStat.isDirectory() || homeStat.isSymbolicLink()) return empty;
+    if (checkPlatform !== 'win32' && process.platform !== 'win32') {
+      if (uid !== null && homeStat.uid !== uid) return empty;
+      if ((homeStat.mode & 0o022) !== 0) return empty;
+    }
+    realHome = fs.realpathSync(resolvedHome);
+    const marrowStat = fs.lstatSync(marrowDir);
+    if (!marrowStat.isDirectory() || marrowStat.isSymbolicLink()) return empty;
+    if (checkPlatform !== 'win32' && process.platform !== 'win32') {
+      if (uid !== null && marrowStat.uid !== uid) return empty;
+      if ((marrowStat.mode & 0o022) !== 0) return empty;
+    }
+    if (!fs.realpathSync(marrowDir).startsWith(`${realHome}${path.sep}`)) return empty;
+    const spoolStat = fs.lstatSync(spoolDir);
+    if (!spoolStat.isDirectory() || spoolStat.isSymbolicLink()) return empty;
+    if (checkPlatform !== 'win32' && process.platform !== 'win32') {
+      if (uid !== null && spoolStat.uid !== uid) return empty;
+      if ((spoolStat.mode & 0o077) !== 0) return empty;
+    }
+    if (!fs.realpathSync(spoolDir).startsWith(`${realHome}${path.sep}`)) return empty;
+  } catch {
+    return empty;
+  }
+
+  let entries;
+  try {
+    entries = fs.readdirSync(spoolDir).slice(0, LIFECYCLE_SPOOL_MAX_DIR_ENTRIES);
+  } catch {
+    return empty;
+  }
+
+  const candidates = entries
+    .filter((name) => LIFECYCLE_SPOOL_FILE_RE.test(name))
+    .sort()
+    .slice(0, LIFECYCLE_SPOOL_MAX_FILES);
+
+  let files = 0;
+  let pending = 0;
+  let failed = 0;
+  let authFailed = 0;
+  let serverOwned = 0;
+  let totalEvents = 0;
+  let maxFileEvents = 0;
+  let nearCapacityFiles = 0;
+  let skippedFiles = 0;
+
+  for (const name of candidates) {
+    const filePath = path.join(spoolDir, name);
+    try {
+      const stat = fs.lstatSync(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > LIFECYCLE_SPOOL_MAX_BYTES) {
+        skippedFiles += 1;
+        continue;
+      }
+      if (checkPlatform !== 'win32' && process.platform !== 'win32') {
+        if (uid !== null && stat.uid !== uid) {
+          skippedFiles += 1;
+          continue;
+        }
+        if ((stat.mode & 0o077) !== 0) {
+          skippedFiles += 1;
+          continue;
+        }
+      }
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const rows = Array.isArray(parsed) ? parsed : null;
+      if (!rows) {
+        skippedFiles += 1;
+        continue;
+      }
+      files += 1;
+      const count = rows.length;
+      totalEvents += count;
+      if (count > maxFileEvents) maxFileEvents = count;
+      if (count >= LIFECYCLE_SPOOL_NEAR_CAPACITY) nearCapacityFiles += 1;
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue;
+        if (row.delivery_state === 'dead_letter') {
+          if (row.server_owned === true || row.last_status === 409) {
+            serverOwned += 1;
+          } else {
+            failed += 1;
+            if (row.last_status === 401 || row.last_status === 403 || row.retry_reason === 'authentication_rejected') {
+              authFailed += 1;
+            }
+          }
+        } else {
+          pending += 1;
+        }
+      }
+    } catch {
+      skippedFiles += 1;
+    }
+  }
+
+  const attentionRequired = failed > 0 || nearCapacityFiles > 0;
+  return {
+    inspected: true,
+    files,
+    pending,
+    failed,
+    auth_failed: authFailed,
+    server_owned: serverOwned,
+    total_events: totalEvents,
+    max_file_events: maxFileEvents,
+    capacity: LIFECYCLE_SPOOL_CAPACITY,
+    near_capacity_files: nearCapacityFiles,
+    skipped_files: skippedFiles,
+    attention_required: attentionRequired,
+    exact_fix: attentionRequired ? LIFECYCLE_SPOOL_DRAIN_FIX : null,
+  };
+}
+
+function spoolBacklogWarning(spool) {
+  if (!spool || !spool.attention_required) return null;
+  const parts = [];
+  if (spool.failed > 0) {
+    parts.push(`${spool.failed} failed${spool.auth_failed > 0 ? ` (${spool.auth_failed} auth-rejected)` : ''}`);
+  }
+  if (spool.pending > 0) {
+    parts.push(`${spool.pending} pending`);
+  }
+  if (spool.near_capacity_files > 0) {
+    parts.push(`spool near capacity (${spool.max_file_events}/${spool.capacity} events)`);
+  }
+  return `Lifecycle spool backlog needs attention: ${parts.join(', ')}. Fix: ${LIFECYCLE_SPOOL_DRAIN_FIX}`;
 }
 
 function localControllerAgentId(root, client, configuredAgentId = '') {
@@ -7455,6 +7693,10 @@ async function install(options) {
     selfTest,
     agentId: configuredAgentId,
   });
+  const lifecycleSpool = (options.doctor || options.update || options.repair)
+    ? inspectLifecycleSpool(detection.home, options.platform ? { platform: options.platform } : {})
+    : null;
+  const lifecycleSpoolWarn = spoolBacklogWarning(lifecycleSpool);
   const report = {
     root: detection.root,
     adapterProvenance: adapterProvenanceForMcpTarget(mcpTarget),
@@ -7532,6 +7774,7 @@ async function install(options) {
       stale_hooks: staleHooks,
       mcpProcesses: reportedMcpProcesses,
       mcpConfigurations,
+      ...(lifecycleSpool ? { lifecycle_spool: lifecycleSpool } : {}),
       ahead_unverified_versions: aheadUnverifiedVersions,
       automatic_mcp_repair_suppressed: automaticMcpRepairSuppressed,
       registry_verification_action: registryVerificationAction,
@@ -7577,6 +7820,7 @@ async function install(options) {
         : !mcpConfigurations.healthy && !options.update && !options.doctor
         ? [`Stale, mixed, or version-unknown Marrow MCP versions remain in the detected workspace. Run ${INSTALLER_UPDATE_COMMAND} once to synchronize its managed surfaces.`]
         : []),
+      ...(lifecycleSpoolWarn ? [lifecycleSpoolWarn] : []),
     ],
   };
   if (keylessDoctor) KEYLESS_DOCTOR_REPORTS.add(report);
@@ -7688,6 +7932,8 @@ function installSummaryLines(report, options) {
   }
   const staleProcessLine = staleProcessSummaryLine(report.doctor?.mcpProcesses);
   if (staleProcessLine) lines.push(`Warning: ${staleProcessLine}`);
+  const spoolWarn = spoolBacklogWarning(report.doctor?.lifecycle_spool);
+  if (spoolWarn) lines.push(`Warning: ${spoolWarn}`);
   const reload = report.harnessReload || {};
   if (reload.required && reload.instruction && hermes.state !== 'configured') lines.push(`Restart: ${reload.instruction}`);
   else if (reload.required && reload.clients?.some((entry) => entry.client !== 'hermes')) {
@@ -7716,8 +7962,11 @@ function runPostPluginUpdate(options, updatePath, { out = (line) => process.stdo
     .filter((rel) => rel !== path.join('.claude', 'settings.json'));
   if (projectNonClaudeManaged.length > 0) {
     try {
+      const explicitAgentId = options.agentIdFromArg === true;
       const plan = buildPlan(detection, {
         ...options,
+        agentId: explicitAgentId ? options.agentId : '',
+        preserveExistingAgentId: !explicitAgentId,
         cwd: detection.root,
         home,
         update: true,
@@ -7803,7 +8052,10 @@ function runPostPluginUpdate(options, updatePath, { out = (line) => process.stdo
   });
   const staleLine = staleProcessSummaryLine(procs);
   if (staleLine) out(`Warning: ${staleLine}`);
-  return { projectChanges, homeChanges, managedRoots, runtimeResult, mcpProcesses: procs };
+  const lifecycleSpool = inspectLifecycleSpool(home, options.platform ? { platform: options.platform } : {});
+  const spoolWarn = spoolBacklogWarning(lifecycleSpool);
+  if (spoolWarn) out(`Warning: ${spoolWarn}`);
+  return { projectChanges, homeChanges, managedRoots, runtimeResult, mcpProcesses: procs, lifecycleSpool };
 }
 
 function writeInstallLog(home, text) {
@@ -7965,6 +8217,8 @@ module.exports = {
   passiveInstructions,
   passiveRuntimeSource,
   inspectSdkDependency,
+  inspectLifecycleSpool,
+  spoolBacklogWarning,
   inspectMcpProcesses,
   inspectMcpConfigurations,
   staleProcessSummaryLine,

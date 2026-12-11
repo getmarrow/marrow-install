@@ -6,11 +6,11 @@
 // sha512 of that release's packed tarball (verified against published @getmarrow/mcp@3.9.123 on npm),
 // and the source SHA is the release commit. The nine files in test/fixtures/mcp-3.9.123 are
 // dist/ of the same tarball, byte for byte, and MANIFEST.json there records them. The SDK pin is
-// @getmarrow/sdk 3.8.1, whose packed tarball the MCP release's lockfile and exact dependency also name.
+// @getmarrow/sdk 3.9.0 (verified against published @getmarrow/sdk@3.9.0 on npm).
 // THE RELEASE CHAIN MUST RE-VERIFY THIS PIN
 // AGAINST THE PUBLISHED @getmarrow/mcp@3.9.123 TARBALL BEFORE THIS INSTALLER IS PUBLISHED, and
 // change the source SHA and integrity here if the published tarball differs. The same goes for the
-// published @getmarrow/sdk@3.8.1 tarball and SDK_ADAPTER_INTEGRITY.
+// published @getmarrow/sdk@3.9.0 tarball and SDK_ADAPTER_INTEGRITY.
 module.exports = Object.freeze({
   MCP_ADAPTER_VERSION: '3.9.123',
   MCP_ADAPTER_SOURCE_SHA: '847a876889b112959a53c9d30ad9cffc29a20e17',
@@ -24,6 +24,6 @@ module.exports = Object.freeze({
   // version the host-approvals MCP is published as when the release re-pins the MCP above.
   MCP_HOST_APPROVAL_HOOKS_SINCE: '3.9.99',
   // The SDK pin, at the backend's parity version. Change version and integrity together.
-  SDK_ADAPTER_VERSION: '3.8.1',
-  SDK_ADAPTER_INTEGRITY: 'sha512-3nb+sqHcAPITn6ecsYh/AiWrol7OhrCSfp1sH96eaajqoadfGOXOJNCEz04YVZLiiSWPc/exZ5mKihry96hPOg==',
+  SDK_ADAPTER_VERSION: '3.9.0',
+  SDK_ADAPTER_INTEGRITY: 'sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==',
 });

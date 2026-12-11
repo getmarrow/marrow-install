@@ -306,13 +306,82 @@ function withoutMarrowZedContextServer(beforeText, isOurEntry) {
   return { settings: result, removed: 1, kept: Object.keys(nextServers).length, custom: false };
 }
 
-function continueMcpYaml({ version, baseUrl, agentId = '', toolProfile = 'unset' }) {
+const SAFE_CONTINUE_MCP_ENV_KEYS = Object.freeze([
+  'MARROW_PASSIVE_TOKEN_USAGE',
+  'MARROW_PASSIVE_VALUE_REPORT',
+  'MARROW_VALUE_REPORT_PERIOD',
+  'MARROW_AGENT_RUNTIME',
+  'MARROW_WORKFLOW_GATE',
+  'MARROW_REQUIRE_OUTCOME_CLOSURE',
+  'MARROW_PASSIVE_BRIEF',
+]);
+
+const CONTINUE_ALLOWED_ENV_KEYS = new Set([
+  'MARROW_BASE_URL',
+  'MARROW_CLIENT',
+  'MARROW_FLEET_AGENT_ID',
+  'MARROW_TOOL_PROFILE',
+  ...SAFE_CONTINUE_MCP_ENV_KEYS,
+]);
+
+const CONTINUE_ENV_LINE_RE = /^      ([A-Z_][A-Z0-9_]*): ("(?:[^"\\\n]|\\.)*")$/;
+
+function parseContinueMcpEnv(text) {
+  if (!isMarrowContinueYaml(text)) return {};
+  const lines = String(text || '').replace(/\r\n/g, '\n').trimEnd().split('\n');
+  const env = {};
+  for (let i = 11; i < lines.length; i += 1) {
+    const match = lines[i].match(CONTINUE_ENV_LINE_RE);
+    if (!match || !CONTINUE_ALLOWED_ENV_KEYS.has(match[1])) continue;
+    try {
+      const parsed = JSON.parse(match[2]);
+      if (typeof parsed === 'string') env[match[1]] = parsed;
+    } catch {
+      // Ignore malformed env line
+    }
+  }
+  return env;
+}
+
+function continueMcpYaml({
+  version,
+  baseUrl,
+  agentId = '',
+  toolProfile = 'unset',
+  existingEnv = null,
+  explicitAgentId = false,
+  preserveExistingAgentId = false,
+}) {
+  const existing = existingEnv && typeof existingEnv === 'object' && !Array.isArray(existingEnv) ? existingEnv : {};
+  const trimmedAgentId = String(agentId || '').trim();
+  const rawExistingAgentId = typeof existing.MARROW_FLEET_AGENT_ID === 'string' ? existing.MARROW_FLEET_AGENT_ID.trim() : '';
+  const validExistingAgentId = rawExistingAgentId && !/^\$\{[^}]+\}$/.test(rawExistingAgentId) && !/[\r\n]/.test(rawExistingAgentId)
+    ? rawExistingAgentId
+    : '';
+  const finalAgentId = explicitAgentId === true && trimmedAgentId
+    ? trimmedAgentId
+    : validExistingAgentId
+      ? validExistingAgentId
+      : (preserveExistingAgentId !== true && trimmedAgentId ? trimmedAgentId : '');
+  const reqProfile = String(toolProfile || 'unset').trim() || 'unset';
+  const rawExistingProfile = typeof existing.MARROW_TOOL_PROFILE === 'string' ? existing.MARROW_TOOL_PROFILE.trim() : '';
+  const finalProfile = reqProfile !== 'unset'
+    ? reqProfile
+    : (rawExistingProfile && rawExistingProfile !== 'unset' && !/[\r\n]/.test(rawExistingProfile) ? rawExistingProfile : 'unset');
+  const rawExistingClient = typeof existing.MARROW_CLIENT === 'string' ? existing.MARROW_CLIENT.trim() : '';
+  const finalClient = rawExistingClient && !/[\r\n]/.test(rawExistingClient) ? rawExistingClient : 'continue';
   const envLines = [
     `      MARROW_BASE_URL: ${JSON.stringify(baseUrl)}`,
-    '      MARROW_CLIENT: "continue"',
+    `      MARROW_CLIENT: ${JSON.stringify(finalClient)}`,
   ];
-  if (agentId) envLines.push(`      MARROW_FLEET_AGENT_ID: ${JSON.stringify(agentId)}`);
-  if (toolProfile && toolProfile !== 'unset') envLines.push(`      MARROW_TOOL_PROFILE: ${JSON.stringify(toolProfile)}`);
+  if (finalAgentId && !/[\r\n]/.test(finalAgentId)) envLines.push(`      MARROW_FLEET_AGENT_ID: ${JSON.stringify(finalAgentId)}`);
+  if (finalProfile && finalProfile !== 'unset' && !/[\r\n]/.test(finalProfile)) envLines.push(`      MARROW_TOOL_PROFILE: ${JSON.stringify(finalProfile)}`);
+  for (const key of SAFE_CONTINUE_MCP_ENV_KEYS) {
+    const value = existing[key];
+    if (typeof value === 'string' && !/[\r\n]/.test(value)) {
+      envLines.push(`      ${key}: ${JSON.stringify(value)}`);
+    }
+  }
   return [
     'name: Marrow',
     'version: 0.0.1',
@@ -351,7 +420,14 @@ function isMarrowContinueYaml(text) {
   if (lines[9] !== '      - "marrow-mcp"') return false;
   if (lines[10] !== '    env:') return false;
   for (let i = 11; i < lines.length; i += 1) {
-    if (!/^      (?:MARROW_BASE_URL|MARROW_CLIENT|MARROW_FLEET_AGENT_ID|MARROW_TOOL_PROFILE): "[^"\n]*"$/.test(lines[i])) return false;
+    const match = lines[i].match(CONTINUE_ENV_LINE_RE);
+    if (!match || !CONTINUE_ALLOWED_ENV_KEYS.has(match[1])) return false;
+    try {
+      const parsed = JSON.parse(match[2]);
+      if (typeof parsed !== 'string' || /[\r\n]/.test(parsed)) return false;
+    } catch {
+      return false;
+    }
   }
   return true;
 }
@@ -359,6 +435,7 @@ function isMarrowContinueYaml(text) {
 module.exports = {
   continueMcpYaml,
   isMarrowContinueYaml,
+  parseContinueMcpEnv,
   parseJsoncObject,
   planZedContextServersConfig,
   stripJsonc,

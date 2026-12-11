@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
-const { DEFAULT_BASE_URL, assertSafeBaseUrl, emitNoticeOnce } = require('./base-url-policy');
+const { DEFAULT_BASE_URL, assertSafeBaseUrl, emitNoticeOnce, ownerKeyBaseUrl } = require('./base-url-policy');
+const { ownerKeyStoreState, readOwnerKeyDetail } = require('./owner-env');
 
 const CONTROL_STATE_VERSION = 1;
 const CONTROL_STATE_DIRECTORY = '.marrow';
@@ -12,6 +13,8 @@ const CONTROL_CHANGED_BY = 'owner_cli';
 const CONTROL_MAX_BYTES = 4096;
 const CONTROL_BYPASS_ACTION = 'protected action bypassed while local control disabled';
 const CONTROL_BYPASS_LEDGER_FILENAME = 'control-bypass-receipts.json';
+const CONTROL_ENABLE_AUTH_TIMEOUT_MS = 3500;
+const CONTROL_ENABLE_REMEDIATION = 'Run `npx -y @getmarrow/install@latest activate` to configure a working key, or pass `--force` to enable local control anyway.';
 
 class UnsafeControlStateError extends Error {
   constructor() { super('Local Marrow control state is unsafe or invalid. Protected actions remain blocked; inspect ~/.marrow/control.json and run npx @getmarrow/install control status.'); this.name = 'UnsafeControlStateError'; }
@@ -157,15 +160,150 @@ async function confirmOwnerDisable(options = {}) {
   if (typed === null || typed.trim() !== code) throw new Error(NOT_CONFIRMED);
 }
 
+function resolveControlAuth(options = {}) {
+  const home = options.home || os.homedir();
+  const env = options.env || process.env;
+  const optKey = String(options.apiKey || '').trim();
+  const envApiKey = String(env.MARROW_API_KEY || '').trim();
+  const envKey = String(env.MARROW_KEY || '').trim();
+  let apiKey = '';
+  let source = null;
+  let fromOwnerFile = false;
+  let ownerDetail = null;
+  if (optKey) {
+    apiKey = optKey;
+    source = 'MARROW_API_KEY (provided option)';
+  } else if (envApiKey) {
+    apiKey = envApiKey;
+    source = 'MARROW_API_KEY from process env';
+  } else if (envKey) {
+    apiKey = envKey;
+    source = 'MARROW_KEY from process env';
+  } else {
+    const stored = readOwnerKeyDetail(home);
+    const storedKey = String(stored.apiKey || '').trim();
+    if (storedKey) {
+      apiKey = storedKey;
+      source = `~/.marrow/${stored.fileName || 'env'}`;
+      fromOwnerFile = true;
+      ownerDetail = stored;
+    }
+  }
+  if (!apiKey) {
+    const storeState = ownerKeyStoreState(home, env);
+    let missingReason = 'no MARROW_API_KEY in process env and missing ~/.marrow/env';
+    if (storeState.state === 'unusable' && storeState.problems.length) {
+      const details = storeState.problems.map((p) => `${p.source} (${p.reason || 'unusable'})`).join('; ');
+      missingReason = `no usable MARROW_API_KEY (${details})`;
+    } else if (storeState.state === 'empty' && storeState.problems.length) {
+      const details = storeState.problems.map((p) => `${p.name} is empty in ${p.source}`).join('; ');
+      missingReason = `MARROW_API_KEY is empty (${details})`;
+    }
+    return { apiKey: '', source: null, baseUrl: null, fromOwnerFile: false, missingReason };
+  }
+  let baseUrl;
+  if (fromOwnerFile) {
+    const candidate = String(options.baseUrl || env.MARROW_BASE_URL || '').trim();
+    const sourceLabel = options.baseUrl ? 'baseUrl' : 'MARROW_BASE_URL from the process environment';
+    const decision = ownerKeyBaseUrl({
+      candidate,
+      ownerValues: ownerDetail.endpoint,
+      fileName: ownerDetail.fileName || 'env',
+      source: sourceLabel,
+    });
+    emitNoticeOnce(decision.notice);
+    baseUrl = assertSafeBaseUrl(decision.baseUrl, 'MARROW_BASE_URL');
+  } else {
+    const candidate = String(options.baseUrl || (optKey ? '' : env.MARROW_BASE_URL) || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL;
+    baseUrl = assertSafeBaseUrl(candidate, options.baseUrl ? 'baseUrl' : 'MARROW_BASE_URL');
+  }
+  return { apiKey, source, baseUrl, fromOwnerFile, missingReason: null };
+}
+
+async function preflightControlEnableAuth(options = {}) {
+  if (options.force === true) {
+    return { status: 'skipped_force', checked: false, apiKey: '', baseUrl: null, source: null, warning: null };
+  }
+  const resolved = resolveControlAuth(options);
+  if (!resolved.apiKey) {
+    throw new Error(`control enable refused: ${resolved.missingReason}. Enabling local control without a valid key would block agent actions. ${CONTROL_ENABLE_REMEDIATION} No state was changed.`);
+  }
+  if (options.offline === true) {
+    return { status: 'skipped_offline', checked: false, apiKey: resolved.apiKey, baseUrl: resolved.baseUrl, source: resolved.source, warning: null };
+  }
+  const fetchImpl = typeof options.fetch === 'function' ? options.fetch : (typeof fetch === 'function' ? fetch : null);
+  if (!fetchImpl) {
+    return {
+      status: 'unreachable',
+      checked: false,
+      apiKey: resolved.apiKey,
+      baseUrl: resolved.baseUrl,
+      source: resolved.source,
+      warning: 'Warning: could not verify Marrow credentials (fetch unavailable). Enabling local control anyway; run `npx -y @getmarrow/install@latest doctor` to verify.',
+    };
+  }
+  const timeoutMs = Number.isFinite(options.authTimeoutMs) && options.authTimeoutMs > 0
+    ? options.authTimeoutMs
+    : CONTROL_ENABLE_AUTH_TIMEOUT_MS;
+  try {
+    const response = await fetchImpl(`${resolved.baseUrl.replace(/\/$/, '')}/v1/agent/status`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${resolved.apiKey}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (response.status === 401) {
+      throw new Error(`control enable refused: Marrow rejected ${resolved.source} (HTTP 401 UNAUTHORIZED). Enabling local control with a rejected key would block agent actions. ${CONTROL_ENABLE_REMEDIATION} No state was changed.`);
+    }
+    if (response.ok) {
+      return { status: 'verified', checked: true, apiKey: resolved.apiKey, baseUrl: resolved.baseUrl, source: resolved.source, warning: null };
+    }
+    return {
+      status: 'unreachable',
+      checked: true,
+      http_status: response.status,
+      apiKey: resolved.apiKey,
+      baseUrl: resolved.baseUrl,
+      source: resolved.source,
+      warning: `Warning: Marrow auth check returned HTTP ${response.status} (server temporarily unavailable, not 401). Enabling local control anyway; run \`npx -y @getmarrow/install@latest doctor\` once connectivity returns.`,
+    };
+  } catch (error) {
+    if (error instanceof Error && /^control enable refused:/.test(error.message)) throw error;
+    return {
+      status: 'unreachable',
+      checked: true,
+      apiKey: resolved.apiKey,
+      baseUrl: resolved.baseUrl,
+      source: resolved.source,
+      warning: 'Warning: could not reach Marrow to verify your key (network unreachable or timed out). Enabling local control anyway; run `npx -y @getmarrow/install@latest doctor` once connectivity returns.',
+    };
+  }
+}
+
 async function runControlCli(argv, options = {}) {
   const action = argv[1] || 'status'; const json = argv.includes('--json');
+  const force = argv.includes('--force'); const offline = argv.includes('--offline');
   if (!['status', 'disable', 'enable'].includes(action)) throw new Error('control action must be status, disable, or enable');
   if (action === 'disable' && !argv.includes('--yes')) throw new Error('control disable requires --yes owner confirmation; no state was changed');
-  // The state is read first: unsafe state fails closed with no prompt, and turning off a control that is already off asks nothing.
+  // The state is read first: unsafe state fails closed with no prompt or network call, and turning off a control that is already off asks nothing.
   if (action === 'disable' && readLocalControlState(options).enabled) await confirmOwnerDisable(options);
+  let preflight = null;
+  if (action === 'enable') {
+    readLocalControlState(options);
+    preflight = await preflightControlEnableAuth({ ...options, force, offline });
+    if (preflight.warning) {
+      const errOut = options.stderr || process.stderr;
+      errOut.write(`${preflight.warning}\n`);
+    }
+  }
   let result = action === 'status' ? evidence(options) : writeLocalControlState(action === 'enable', options);
-  if (result.changed) {
-    const delivered = await bestEffortLifecycle({ event_type: 'journey_update', action: result.receipt.action, source: 'client_self_reported', harness: 'installer', agent_id: boundedIdentity(options.agentId || process.env.MARROW_FLEET_AGENT_ID || process.env.MARROW_AGENT_ID, 'local-owner'), correlation_id: result.change_id }, options);
+  if (preflight && preflight.warning) {
+    result = { ...result, preflight_warning: preflight.warning };
+  }
+  if (result.changed && !(action === 'enable' && offline)) {
+    const lifecycleOptions = preflight && preflight.apiKey
+      ? { ...options, apiKey: preflight.apiKey, baseUrl: preflight.baseUrl }
+      : options;
+    const delivered = await bestEffortLifecycle({ event_type: 'journey_update', action: result.receipt.action, source: 'client_self_reported', harness: 'installer', agent_id: boundedIdentity(options.agentId || process.env.MARROW_FLEET_AGENT_ID || process.env.MARROW_AGENT_ID, 'local-owner'), correlation_id: result.change_id }, lifecycleOptions);
     result = { ...result, lifecycle_delivered: delivered };
   }
   if (json) process.stdout.write(`${JSON.stringify({ ok: result.state !== 'error', local_control: result }, null, 2)}\n`);
@@ -176,4 +314,4 @@ async function runControlCli(argv, options = {}) {
   return result;
 }
 
-module.exports = { CONTROL_STATE_VERSION, CONTROL_STATE_DIRECTORY, CONTROL_STATE_FILENAME, CONTROL_CHANGED_BY, CONTROL_MAX_BYTES, CONTROL_BYPASS_ACTION, CONTROL_BYPASS_LEDGER_FILENAME, UnsafeControlStateError, readLocalControlState, writeLocalControlState, evidence, bestEffortLifecycle, persistBypassReceipt, recordGovernedBypass, runControlCli, UNINSTALL_NOT_OWNER_TERMINAL, assertUninstallOwnerTerminal };
+module.exports = { CONTROL_STATE_VERSION, CONTROL_STATE_DIRECTORY, CONTROL_STATE_FILENAME, CONTROL_CHANGED_BY, CONTROL_MAX_BYTES, CONTROL_BYPASS_ACTION, CONTROL_BYPASS_LEDGER_FILENAME, CONTROL_ENABLE_AUTH_TIMEOUT_MS, UnsafeControlStateError, readLocalControlState, writeLocalControlState, evidence, bestEffortLifecycle, persistBypassReceipt, recordGovernedBypass, resolveControlAuth, preflightControlEnableAuth, runControlCli, UNINSTALL_NOT_OWNER_TERMINAL, assertUninstallOwnerTerminal };

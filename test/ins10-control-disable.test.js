@@ -261,10 +261,10 @@ test('INS-10 `control enable` and `control status` are unchanged: no terminal, n
   const none = fakeTerminal({ tty: { stdin: false, stdout: false, stderr: false } });
   const status = await control.runControlCli(['control', 'status', '--json'], { home, terminal: none });
   assert.equal(status.state, 'disabled');
-  const enabled = await control.runControlCli(['control', 'enable'], { home, terminal: none });
+  const enabled = await control.runControlCli(['control', 'enable', '--force'], { home, terminal: none });
   assert.equal(enabled.state, 'enabled');
   assert.equal(enabled.changed, true);
-  const again = await control.runControlCli(['control', 'enable'], { home, terminal: none });
+  const again = await control.runControlCli(['control', 'enable', '--force'], { home, terminal: none });
   assert.equal(again.changed, false);
   assert.equal(none.prompt(), '');
   const viaBin = child(['control', 'status'], home);

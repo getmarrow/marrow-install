@@ -42,7 +42,7 @@ test('owner control requires confirmation and disable/enable are byte-idempotent
   const before = fs.readFileSync(target);
   const repeat = await control.runControlCli(['control', 'disable', '--yes'], { home });
   assert.equal(repeat.changed, false); assert.deepEqual(fs.readFileSync(target), before);
-  const enabled = await control.runControlCli(['control', 'enable'], { home });
+  const enabled = await control.runControlCli(['control', 'enable', '--force'], { home });
   assert.equal(enabled.state, 'enabled');
 });
 
