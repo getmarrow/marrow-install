@@ -3485,7 +3485,7 @@ function gitTracksFile(filePath) {
   return String(result.stdout || '').trim().length > 0;
 }
 
-function preRecordAgentIdEligible(filePath, rawValue, { homeScope, home }) {
+function preRecordAgentIdEligible(filePath, rawValue, { homeScope, home, yaml = false }) {
   if (!homeScope || !home || typeof rawValue !== 'string' || !AGENT_ID_RE.test(rawValue)) return false;
   if (DERIVED_AGENT_ID_RE.test(rawValue)) return false;
   let realPath;
@@ -3497,11 +3497,59 @@ function preRecordAgentIdEligible(filePath, rawValue, { homeScope, home }) {
     const stat = fs.lstatSync(realPath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || !ownerOnly(stat, 0o022)) return false;
     const raw = fs.readFileSync(realPath, 'utf8');
-    if (raw.includes('\\u') || raw.split('"MARROW_FLEET_AGENT_ID"').length !== 2) return false;
+    if (yaml) {
+      if (!isMarrowContinueYaml(raw) || raw.includes('\\u') || raw.split('MARROW_FLEET_AGENT_ID:').length !== 2) return false;
+    } else if (raw.includes('\\u') || raw.split('"MARROW_FLEET_AGENT_ID"').length !== 2) {
+      return false;
+    }
   } catch {
     return false;
   }
   return !gitTracksFile(realPath);
+}
+
+// Single identity-trust gate shared across all MCP config writers (standard mcpServers,
+// VS Code, OpenCode, Zed, Continue.dev). An existing MARROW_FLEET_AGENT_ID is kept ONLY
+// when allowlisted, matching a valid ~/.marrow/identity-record.json entry, or eligible as
+// a pre-record owner-only non-git-tracked home config; never blindly copied from project
+// or tampered configs.
+function resolveTrustedAgentId(filePath, rawExistingValue, options = {}) {
+  const agentId = String(options.agentId || '').trim();
+  const derivedAgentIds = new Set(Array.isArray(options.derivedAgentIds) ? options.derivedAgentIds : []);
+  const allowlist = options.allowlist || identityAllowlist();
+  const report = typeof options.onDivergence === 'function' ? options.onDivergence : () => {};
+  const reportKept = typeof options.onKept === 'function' ? options.onKept : () => {};
+  const recordState = options.identityRecord?.state;
+  const recorded = recordState === 'valid' ? options.identityRecord.entries[identityRecordKey(filePath)] || null : null;
+  if (recordState === 'invalid' && typeof options.onRecordInvalid === 'function') options.onRecordInvalid();
+  const explicit = options.explicitAgentId === true;
+  const trimmed = typeof rawExistingValue === 'string' ? rawExistingValue.trim() : '';
+  const existingAgentId = trimmed && !MCP_ENV_PLACEHOLDER_RE.test(trimmed) ? trimmed : '';
+  let keptAgentId = agentId;
+  // An allowlisted id is recorded only if it was already: it stays kept only while allowlisted.
+  let recordAgentId = null;
+  if (existingAgentId && existingAgentId !== agentId && !derivedAgentIds.has(existingAgentId)) {
+    const validFormat = AGENT_ID_RE.test(existingAgentId) && !DERIVED_AGENT_ID_RE.test(existingAgentId);
+    if (validFormat && allowlist.agentIds.has(existingAgentId)) {
+      keptAgentId = existingAgentId;
+      recordAgentId = recorded?.MARROW_FLEET_AGENT_ID === existingAgentId ? existingAgentId : '';
+    } else if (!explicit && validFormat && recordState === 'valid' && recorded?.MARROW_FLEET_AGENT_ID === existingAgentId) {
+      keptAgentId = existingAgentId;
+      reportKept({ field: 'MARROW_FLEET_AGENT_ID', value: existingAgentId, reason: 'recorded' });
+    } else if (!explicit && recordState === 'absent' && options.preRecordScope
+      && preRecordAgentIdEligible(filePath, rawExistingValue, { ...options.preRecordScope, yaml: options.yaml === true })) {
+      keptAgentId = existingAgentId;
+      reportKept({ field: 'MARROW_FLEET_AGENT_ID', value: existingAgentId, reason: 'pre_record' });
+    } else {
+      report({
+        field: 'MARROW_FLEET_AGENT_ID',
+        replaced: safeIdentityValue('MARROW_FLEET_AGENT_ID', existingAgentId),
+        applied: agentId ? safeIdentityValue('MARROW_FLEET_AGENT_ID', agentId) : 'unset (resolved by Marrow)',
+        ...(explicit && options.identityRecord ? { via: '--agent-id' } : {}),
+      });
+    }
+  }
+  return { keptAgentId, recordAgentId };
 }
 
 // The managed MCP entry always carries the configured identity: the base URL and agent id the
@@ -3510,18 +3558,8 @@ function preRecordAgentIdEligible(filePath, rawValue, { homeScope, home }) {
 // it is replaced and the divergence is reported. A <client>-<hash> id written by an earlier
 // installer is removed without a report.
 function upsertMcpServerConfig(filePath, options = {}) {
-  const agentId = String(options.agentId || '').trim();
-  const derivedAgentIds = new Set(Array.isArray(options.derivedAgentIds) ? options.derivedAgentIds : []);
   const allowlist = options.allowlist || identityAllowlist();
   const report = typeof options.onDivergence === 'function' ? options.onDivergence : () => {};
-  const reportKept = typeof options.onKept === 'function' ? options.onKept : () => {};
-  // Update, repair and doctor only: the id this installer recorded for this exact file in a valid
-  // record, or (with no record file at all) an owner-set id that passes preRecordAgentIdEligible.
-  // An explicit --agent-id is the operator's choice and replaces either.
-  const recordState = options.identityRecord?.state;
-  const recorded = recordState === 'valid' ? options.identityRecord.entries[identityRecordKey(filePath)] || null : null;
-  if (recordState === 'invalid' && typeof options.onRecordInvalid === 'function') options.onRecordInvalid();
-  const explicit = options.explicitAgentId === true;
   const config = parseJsonObject(filePath);
   const servers = config.mcpServers && typeof config.mcpServers === 'object' && !Array.isArray(config.mcpServers)
     ? config.mcpServers
@@ -3546,34 +3584,7 @@ function upsertMcpServerConfig(filePath, options = {}) {
       });
     }
   }
-  const existingAgentId = concrete(existingEnv.MARROW_FLEET_AGENT_ID);
-  let keptAgentId = agentId;
-  // An allowlisted id is recorded only if it was already: it stays kept only while allowlisted.
-  let recordAgentId = null;
-  if (existingAgentId && existingAgentId !== agentId && !derivedAgentIds.has(existingAgentId)) {
-    if (allowlist.agentIds.has(existingAgentId)) {
-      keptAgentId = existingAgentId;
-      recordAgentId = recorded?.MARROW_FLEET_AGENT_ID === existingAgentId ? existingAgentId : '';
-    } else if (!explicit && options.preserveExistingAgentId === true) {
-      keptAgentId = existingAgentId;
-      recordAgentId = recorded?.MARROW_FLEET_AGENT_ID === existingAgentId ? existingAgentId : '';
-    }
-    else if (!explicit && recordState === 'valid' && recorded?.MARROW_FLEET_AGENT_ID === existingAgentId) {
-      keptAgentId = existingAgentId;
-      reportKept({ field: 'MARROW_FLEET_AGENT_ID', value: existingAgentId, reason: 'recorded' });
-    } else if (!explicit && recordState === 'absent' && options.preRecordScope
-      && preRecordAgentIdEligible(filePath, existingEnv.MARROW_FLEET_AGENT_ID, options.preRecordScope)) {
-      keptAgentId = existingAgentId;
-      reportKept({ field: 'MARROW_FLEET_AGENT_ID', value: existingAgentId, reason: 'pre_record' });
-    } else {
-      report({
-        field: 'MARROW_FLEET_AGENT_ID',
-        replaced: safeIdentityValue('MARROW_FLEET_AGENT_ID', existingAgentId),
-        applied: agentId ? safeIdentityValue('MARROW_FLEET_AGENT_ID', agentId) : 'unset (resolved by Marrow)',
-        ...(explicit && options.identityRecord ? { via: '--agent-id' } : {}),
-      });
-    }
-  }
+  const { keptAgentId, recordAgentId } = resolveTrustedAgentId(filePath, existingEnv.MARROW_FLEET_AGENT_ID, options);
   const existingProfile = resolveToolProfile(servers.marrow?.env?.MARROW_TOOL_PROFILE).configured_profile;
   const requestedProfile = resolveToolProfile(options.toolProfile).configured_profile;
   const configuredProfile = requestedProfile === 'unset' ? existingProfile : requestedProfile;
@@ -3645,23 +3656,21 @@ function buildMcpLaunchAndEnv(filePath, existingEnv, options = {}) {
     return text && !MCP_ENV_PLACEHOLDER_RE.test(text) ? text : '';
   };
   const allowlist = options.allowlist || identityAllowlist();
+  const report = typeof options.onDivergence === 'function' ? options.onDivergence : () => {};
   const configuredBaseUrl = String(options.baseUrl || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL;
   const existingBaseUrl = concrete(existingEnvObj.MARROW_BASE_URL);
-  const baseUrl = existingBaseUrl && existingBaseUrl !== configuredBaseUrl && allowlist.baseUrls.has(existingBaseUrl)
-    ? existingBaseUrl
-    : configuredBaseUrl;
-  const agentId = String(options.agentId || '').trim();
-  const explicit = options.explicitAgentId === true;
-  const derivedAgentIds = new Set(Array.isArray(options.derivedAgentIds) ? options.derivedAgentIds : []);
-  const existingAgentId = concrete(existingEnvObj.MARROW_FLEET_AGENT_ID);
-  let keptAgentId = agentId;
-  if (explicit && agentId) {
-    keptAgentId = agentId;
-  } else if (existingAgentId && !derivedAgentIds.has(existingAgentId)) {
-    keptAgentId = existingAgentId;
-  } else if (options.preserveExistingAgentId === true) {
-    keptAgentId = '';
+  let baseUrl = configuredBaseUrl;
+  if (existingBaseUrl && existingBaseUrl !== configuredBaseUrl) {
+    if (allowlist.baseUrls.has(existingBaseUrl)) baseUrl = existingBaseUrl;
+    else {
+      report({
+        field: 'MARROW_BASE_URL',
+        replaced: safeIdentityValue('MARROW_BASE_URL', existingBaseUrl),
+        applied: safeIdentityValue('MARROW_BASE_URL', configuredBaseUrl),
+      });
+    }
   }
+  const { keptAgentId, recordAgentId } = resolveTrustedAgentId(filePath, existingEnvObj.MARROW_FLEET_AGENT_ID, options);
   const existingProfile = resolveToolProfile(existingEnvObj.MARROW_TOOL_PROFILE).configured_profile;
   const requestedProfile = resolveToolProfile(options.toolProfile).configured_profile;
   const configuredProfile = requestedProfile === 'unset' ? existingProfile : requestedProfile;
@@ -3706,6 +3715,7 @@ function buildMcpLaunchAndEnv(filePath, existingEnv, options = {}) {
     platform: options.hookPlatform || process.platform,
     ...(options.mcpIntegrity && serverVersion === options.mcpVersion ? { integrity: options.mcpIntegrity } : {}),
   });
+  if (typeof options.onApplied === 'function') options.onApplied(recordAgentId ?? keptAgentId);
   return { launch, env, serverVersion };
 }
 
@@ -4262,7 +4272,6 @@ function buildPlan(detection, options) {
       home: detection.home,
     };
     mcpConfigOptions.explicitAgentId = options.agentIdFromArg === true && Boolean(agentId);
-    if (options.preserveExistingAgentId === true) mcpConfigOptions.preserveExistingAgentId = true;
   }
   const mcpConfigWrite = (filePath, label, extra = {}) => {
     const { defaultClient, ...writeExtra } = extra;
@@ -4507,34 +4516,61 @@ function buildPlan(detection, options) {
       }
     }
     if (detection.vscode && detection.paths.vscodeMcp) {
-      writes.push({
+      const vscodeWrite = {
         type: 'json-transform',
         path: detection.paths.vscodeMcp,
         label: 'VS Code MCP server config',
-        transform: (filePath) => retarget(upsertVscodeMcpConfig(filePath, {
+        identityDivergence: [],
+        identityKept: [],
+      };
+      vscodeWrite.transform = (filePath) => {
+        vscodeWrite.identityDivergence = [];
+        vscodeWrite.identityKept = [];
+        vscodeWrite.identityRecordInvalid = false;
+        return retarget(upsertVscodeMcpConfig(filePath, {
           ...mcpConfigOptions,
           mcpVersion: mcpTargetVersion,
           mcpIntegrity: mcpTargetIntegrity,
           hookPlatform,
-        })),
-      });
+          onDivergence: (divergence) => vscodeWrite.identityDivergence.push(divergence),
+          onKept: (kept) => vscodeWrite.identityKept.push(kept),
+          onRecordInvalid: () => { vscodeWrite.identityRecordInvalid = true; },
+          onApplied: (appliedId) => { vscodeWrite.appliedAgentId = appliedId; },
+        }));
+      };
+      writes.push(vscodeWrite);
     }
     if (detection.opencode && detection.paths.opencodeJson) {
       const opencodeInRoot = isWithin(detection.root, detection.paths.opencodeJson);
       if (opencodeInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true)) {
-        writes.push({
+        const opencodeTargetOptions = !opencodeInRoot && mcpConfigOptions.preRecordScope
+          ? { ...mcpConfigOptions, preRecordScope: { homeScope: true, home: detection.home } }
+          : mcpConfigOptions;
+        const opencodeWrite = {
           type: 'json-transform',
           path: detection.paths.opencodeJson,
           root: opencodeInRoot ? detection.root : detection.home,
           ...(opencodeInRoot ? {} : { mode: 0o600 }),
           label: 'OpenCode MCP server config',
-          transform: (filePath) => retarget(upsertOpenCodeMcpConfig(filePath, {
-            ...mcpConfigOptions,
+          identityDivergence: [],
+          identityKept: [],
+        };
+        opencodeWrite.transform = (filePath) => {
+          opencodeWrite.identityDivergence = [];
+          opencodeWrite.identityKept = [];
+          opencodeWrite.identityRecordInvalid = false;
+          return retarget(upsertOpenCodeMcpConfig(filePath, {
+            ...opencodeTargetOptions,
             mcpVersion: mcpTargetVersion,
             mcpIntegrity: mcpTargetIntegrity,
             hookPlatform,
-          })),
-        });
+            onDivergence: (divergence) => opencodeWrite.identityDivergence.push(divergence),
+            onKept: (kept) => opencodeWrite.identityKept.push(kept),
+            onRecordInvalid: () => { opencodeWrite.identityRecordInvalid = true; },
+            onApplied: (appliedId) => { opencodeWrite.appliedAgentId = appliedId; },
+          }));
+        };
+        writes.push(opencodeWrite);
       }
     }
     if (detection.rooCode && detection.paths.rooMcp) {
@@ -4550,53 +4586,83 @@ function buildPlan(detection, options) {
     if (detection.zed && detection.paths.zedSettings) {
       const zedInRoot = isWithin(detection.root, detection.paths.zedSettings);
       if (zedInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true)) {
-        writes.push({
+        const zedTargetOptions = !zedInRoot && mcpConfigOptions.preRecordScope
+          ? { ...mcpConfigOptions, preRecordScope: { homeScope: true, home: detection.home } }
+          : mcpConfigOptions;
+        const zedWrite = {
           type: 'jsonc-transform',
           path: detection.paths.zedSettings,
           root: zedInRoot ? detection.root : detection.home,
           ...(zedInRoot ? {} : { mode: 0o600 }),
           label: 'Zed MCP context server config',
-          transform: (before) => planZedSettingsWrite(before, detection.paths.zedSettings, {
-            ...mcpConfigOptions,
-            mcpVersion: mcpTargetVersion,
-            mcpIntegrity: mcpTargetIntegrity,
-            hookPlatform,
-          }).plan,
+          identityDivergence: [],
+          identityKept: [],
           conflict_fix: (reason) => {
             const { manualBlock } = planZedSettingsWrite('', detection.paths.zedSettings, {
-              ...mcpConfigOptions,
+              ...zedTargetOptions,
               mcpVersion: mcpTargetVersion,
               mcpIntegrity: mcpTargetIntegrity,
               hookPlatform,
             });
             return `Marrow left ${detection.paths.zedSettings} unchanged because it could not be parsed safely (${reason}). Add this block to your Zed settings by hand, then restart Zed:\n${manualBlock}`;
           },
-        });
+        };
+        zedWrite.transform = (before) => {
+          zedWrite.identityDivergence = [];
+          zedWrite.identityKept = [];
+          zedWrite.identityRecordInvalid = false;
+          return planZedSettingsWrite(before, detection.paths.zedSettings, {
+            ...zedTargetOptions,
+            mcpVersion: mcpTargetVersion,
+            mcpIntegrity: mcpTargetIntegrity,
+            hookPlatform,
+            onDivergence: (divergence) => zedWrite.identityDivergence.push(divergence),
+            onKept: (kept) => zedWrite.identityKept.push(kept),
+            onRecordInvalid: () => { zedWrite.identityRecordInvalid = true; },
+            onApplied: (appliedId) => { zedWrite.appliedAgentId = appliedId; },
+          }).plan;
+        };
+        writes.push(zedWrite);
       }
     }
     if (detection.continueDev && detection.paths.continueMcp) {
       const continueInRoot = isWithin(detection.root, detection.paths.continueMcp);
       if (continueInRoot || (options.maintenance !== true && options.skipHomeConfigs !== true)) {
+        const continueTargetOptions = !continueInRoot && mcpConfigOptions.preRecordScope
+          ? { ...mcpConfigOptions, preRecordScope: { homeScope: true, home: detection.home } }
+          : mcpConfigOptions;
         const existingContinueEnv = parseContinueMcpEnv(safeRead(detection.paths.continueMcp));
-        const continueContent = continueMcpYaml({
-          version: mcpTargetVersion,
-          baseUrl,
-          agentId,
-          toolProfile: resolveToolProfile(options.toolProfile).configured_profile,
-          existingEnv: existingContinueEnv,
-          explicitAgentId: mcpConfigOptions.explicitAgentId === true,
-          preserveExistingAgentId: mcpConfigOptions.preserveExistingAgentId === true,
-        });
-        writes.push({
+        const continueWrite = {
           type: 'owned-yaml',
           path: detection.paths.continueMcp,
           root: continueInRoot ? detection.root : detection.home,
           ...(continueInRoot ? {} : { mode: 0o600 }),
           label: 'Continue.dev MCP server config',
-          content: continueContent,
+          identityDivergence: [],
+          identityKept: [],
           isManaged: isMarrowContinueYaml,
           conflict_fix: `Marrow left ${detection.paths.continueMcp} unchanged because it appears customized. Preserve or move it after review, then run npx @getmarrow/install --repair.`,
+        };
+        const resolvedContinue = resolveTrustedAgentId(
+          detection.paths.continueMcp,
+          existingContinueEnv.MARROW_FLEET_AGENT_ID,
+          {
+            ...continueTargetOptions,
+            yaml: true,
+            onDivergence: (divergence) => continueWrite.identityDivergence.push(divergence),
+            onKept: (kept) => continueWrite.identityKept.push(kept),
+            onRecordInvalid: () => { continueWrite.identityRecordInvalid = true; },
+          },
+        );
+        continueWrite.appliedAgentId = resolvedContinue.recordAgentId ?? resolvedContinue.keptAgentId;
+        continueWrite.content = continueMcpYaml({
+          version: mcpTargetVersion,
+          baseUrl,
+          agentId: resolvedContinue.keptAgentId,
+          toolProfile: resolveToolProfile(options.toolProfile).configured_profile,
+          existingEnv: existingContinueEnv,
         });
+        writes.push(continueWrite);
       }
     }
     if (detection.cursor) {
@@ -6784,7 +6850,6 @@ function refreshHomeManagedConfigs(home, options = {}) {
     identityRecord: readIdentityRecord(resolvedHome),
     preRecordScope: { homeScope: true, home: resolvedHome },
     explicitAgentId: explicitAgentId && Boolean(agentId),
-    preserveExistingAgentId: !explicitAgentId,
     mcpVersion: mcpTargetVersion,
     mcpIntegrity: mcpTargetIntegrity,
     hookPlatform,
@@ -6861,53 +6926,95 @@ function refreshHomeManagedConfigs(home, options = {}) {
   if (!wasHandled(homeOpencode)) {
     const raw = safeFileText(homeOpencode);
     if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
-      writes.push({
+      const opencodeWrite = {
         type: 'json-transform',
         path: homeOpencode,
         root: resolvedHome,
         mode: 0o600,
         label: 'Home OpenCode MCP server config',
-        transform: (filePath) => retarget(upsertOpenCodeMcpConfig(filePath, mcpConfigOptions)),
-      });
+        identityDivergence: [],
+        identityKept: [],
+      };
+      opencodeWrite.transform = (filePath) => {
+        opencodeWrite.identityDivergence = [];
+        opencodeWrite.identityKept = [];
+        opencodeWrite.identityRecordInvalid = false;
+        return retarget(upsertOpenCodeMcpConfig(filePath, {
+          ...mcpConfigOptions,
+          onDivergence: (divergence) => opencodeWrite.identityDivergence.push(divergence),
+          onKept: (kept) => opencodeWrite.identityKept.push(kept),
+          onRecordInvalid: () => { opencodeWrite.identityRecordInvalid = true; },
+          onApplied: (appliedId) => { opencodeWrite.appliedAgentId = appliedId; },
+        }));
+      };
+      writes.push(opencodeWrite);
     }
   }
   const homeZed = path.join(resolvedHome, '.config', 'zed', 'settings.json');
   if (!wasHandled(homeZed)) {
     const raw = safeFileText(homeZed);
     if (raw && MARROW_MANAGED_TEXT_RE.test(raw)) {
-      writes.push({
+      const zedWrite = {
         type: 'jsonc-transform',
         path: homeZed,
         root: resolvedHome,
         mode: 0o600,
         label: 'Home Zed MCP context server config',
-        transform: (before) => planZedSettingsWrite(before, homeZed, mcpConfigOptions).plan,
+        identityDivergence: [],
+        identityKept: [],
         conflict_fix: (reason) => `Marrow left ${homeZed} unchanged (${reason}).`,
-      });
+      };
+      zedWrite.transform = (before) => {
+        zedWrite.identityDivergence = [];
+        zedWrite.identityKept = [];
+        zedWrite.identityRecordInvalid = false;
+        return planZedSettingsWrite(before, homeZed, {
+          ...mcpConfigOptions,
+          onDivergence: (divergence) => zedWrite.identityDivergence.push(divergence),
+          onKept: (kept) => zedWrite.identityKept.push(kept),
+          onRecordInvalid: () => { zedWrite.identityRecordInvalid = true; },
+          onApplied: (appliedId) => { zedWrite.appliedAgentId = appliedId; },
+        }).plan;
+      };
+      writes.push(zedWrite);
     }
   }
   const homeContinue = path.join(resolvedHome, '.continue', 'mcpServers', 'marrow.yaml');
   if (!wasHandled(homeContinue)) {
     const raw = safeFileText(homeContinue);
     if (raw && isMarrowContinueYaml(raw)) {
-      writes.push({
+      const existingContinueEnv = parseContinueMcpEnv(raw);
+      const continueWrite = {
         type: 'owned-yaml',
         path: homeContinue,
         root: resolvedHome,
         mode: 0o600,
         label: 'Home Continue.dev MCP server config',
-        content: continueMcpYaml({
-          version: mcpTargetVersion,
-          baseUrl,
-          agentId,
-          toolProfile: resolveToolProfile(options.toolProfile).configured_profile,
-          existingEnv: parseContinueMcpEnv(raw),
-          explicitAgentId: mcpConfigOptions.explicitAgentId === true,
-          preserveExistingAgentId: mcpConfigOptions.preserveExistingAgentId === true,
-        }),
+        identityDivergence: [],
+        identityKept: [],
         isManaged: isMarrowContinueYaml,
         conflict_fix: `Marrow left ${homeContinue} unchanged.`,
+      };
+      const resolvedContinue = resolveTrustedAgentId(
+        homeContinue,
+        existingContinueEnv.MARROW_FLEET_AGENT_ID,
+        {
+          ...mcpConfigOptions,
+          yaml: true,
+          onDivergence: (divergence) => continueWrite.identityDivergence.push(divergence),
+          onKept: (kept) => continueWrite.identityKept.push(kept),
+          onRecordInvalid: () => { continueWrite.identityRecordInvalid = true; },
+        },
+      );
+      continueWrite.appliedAgentId = resolvedContinue.recordAgentId ?? resolvedContinue.keptAgentId;
+      continueWrite.content = continueMcpYaml({
+        version: mcpTargetVersion,
+        baseUrl,
+        agentId: resolvedContinue.keptAgentId,
+        toolProfile: resolveToolProfile(options.toolProfile).configured_profile,
+        existingEnv: existingContinueEnv,
       });
+      writes.push(continueWrite);
     }
   }
 
@@ -7100,7 +7207,6 @@ function refreshManagedRoots(home, currentRoot, options = {}) {
       const otherPlan = buildPlan(otherDetection, {
         ...options,
         agentId: explicitAgentId ? options.agentId : '',
-        preserveExistingAgentId: !explicitAgentId,
         cwd: otherRoot,
         home,
         update: true,
@@ -7273,9 +7379,14 @@ function inspectLifecycleSpool(home, options = {}) {
 
   for (const name of candidates) {
     const filePath = path.join(spoolDir, name);
+    let fd = -1;
     try {
-      const stat = fs.lstatSync(filePath);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > LIFECYCLE_SPOOL_MAX_BYTES) {
+      fd = fs.openSync(
+        filePath,
+        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0),
+      );
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > LIFECYCLE_SPOOL_MAX_BYTES) {
         skippedFiles += 1;
         continue;
       }
@@ -7289,7 +7400,21 @@ function inspectLifecycleSpool(home, options = {}) {
           continue;
         }
       }
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const maxRead = LIFECYCLE_SPOOL_MAX_BYTES + 1;
+      const chunks = [];
+      let totalRead = 0;
+      const buf = Buffer.allocUnsafe(Math.min(65536, maxRead));
+      while (totalRead < maxRead) {
+        const bytesRead = fs.readSync(fd, buf, 0, Math.min(buf.length, maxRead - totalRead), null);
+        if (bytesRead <= 0) break;
+        chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+        totalRead += bytesRead;
+      }
+      if (totalRead > LIFECYCLE_SPOOL_MAX_BYTES) {
+        skippedFiles += 1;
+        continue;
+      }
+      const parsed = JSON.parse(Buffer.concat(chunks, totalRead).toString('utf8'));
       const rows = Array.isArray(parsed) ? parsed : null;
       if (!rows) {
         skippedFiles += 1;
@@ -7317,6 +7442,12 @@ function inspectLifecycleSpool(home, options = {}) {
       }
     } catch {
       skippedFiles += 1;
+    } finally {
+      if (fd >= 0) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
     }
   }
 
@@ -7966,7 +8097,6 @@ function runPostPluginUpdate(options, updatePath, { out = (line) => process.stdo
       const plan = buildPlan(detection, {
         ...options,
         agentId: explicitAgentId ? options.agentId : '',
-        preserveExistingAgentId: !explicitAgentId,
         cwd: detection.root,
         home,
         update: true,

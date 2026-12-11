@@ -243,6 +243,12 @@ test('0.1.90 Fix 2: inspectLifecycleSpool computes pending/failed/auth/capacity 
     const outsideFile = path.join(outside, 'leak.json');
     fs.writeFileSync(outsideFile, JSON.stringify([{ event_id: 'sym', delivery_state: 'dead_letter', last_status: 401 }]), { mode: 0o600 });
     fs.symlinkSync(outsideFile, path.join(home, '.marrow', 'spool', 'mcp-bbbbbbbbbbbbbbbbbbbb.json'));
+    let expectedSkipped = 2;
+    if (process.platform !== 'win32') {
+      const fifoPath = path.join(home, '.marrow', 'spool', 'mcp-cccccccccccccccccccc.json');
+      const mkfifo = spawnSync('mkfifo', ['-m', '600', fifoPath], { encoding: 'utf8' });
+      if (mkfifo.status === 0) expectedSkipped += 1;
+    }
 
     const res = inspectLifecycleSpool(home);
     assert.equal(res.inspected, true);
@@ -251,7 +257,7 @@ test('0.1.90 Fix 2: inspectLifecycleSpool computes pending/failed/auth/capacity 
     assert.equal(res.failed, 3);
     assert.equal(res.auth_failed, 2);
     assert.equal(res.server_owned, 2);
-    assert.equal(res.skipped_files, 2);
+    assert.equal(res.skipped_files, expectedSkipped);
     assert.equal(res.attention_required, true);
     assert.equal(res.exact_fix, 'npx -y --package=@getmarrow/mcp@latest marrow-mcp drain-spool');
 
@@ -500,8 +506,26 @@ test('0.1.90 Fix 3: update/repair without --agent-id does not poison other hosts
     assert.equal(continueEnvAfter.MARROW_PASSIVE_TOKEN_USAGE, '1');
     assert.equal(continueEnvAfter.MARROW_WORKFLOW_GATE, '1');
 
-    // Sibling managed root refresh without --agent-id must not poison projB configs
+    // Verify home identities were recorded in ~/.marrow/identity-record.json (owner-only 0600)
+    const idRecord = JSON.parse(fs.readFileSync(path.join(home, '.marrow', 'identity-record.json'), 'utf8'));
+    assert.equal(idRecord.entries[fs.realpathSync(homeOpenClaw)].MARROW_FLEET_AGENT_ID, 'openclaw-own');
+    assert.equal(idRecord.entries[fs.realpathSync(homeOpenCode)].MARROW_FLEET_AGENT_ID, 'opencode-own');
+    assert.equal(idRecord.entries[fs.realpathSync(homeZed)].MARROW_FLEET_AGENT_ID, 'zed-own');
+    assert.equal(idRecord.entries[fs.realpathSync(homeContinue)].MARROW_FLEET_AGENT_ID, 'continue-own');
+
+    // Sibling managed root refresh without --agent-id must not poison projB configs;
+    // operator-installed (recorded) project IDs survive while unset .mcp.json stays unset.
     fs.writeFileSync(path.join(projB, 'package.json'), '{}\n');
+    fs.mkdirSync(path.join(projB, '.vscode'), { recursive: true });
+    fs.mkdirSync(path.join(projB, '.zed'), { recursive: true });
+    const projBDet = detectEnvironment(projB, { HOME: home, USERPROFILE: home, PATH: process.env.PATH });
+    applyPlan(buildPlan(projBDet, {
+      mode: 'mcp',
+      agentId: 'proj-b-recorded',
+      agentIdFromArg: true,
+      baseUrl: 'https://api.getmarrow.ai',
+    }), WRITE);
+    // Keep .mcp.json unset (remove its agent id & record entry to simulate unset project .mcp.json)
     fs.writeFileSync(path.join(projB, '.mcp.json'), JSON.stringify({
       mcpServers: {
         marrow: {
@@ -511,39 +535,15 @@ test('0.1.90 Fix 3: update/repair without --agent-id does not poison other hosts
         },
       },
     }, null, 2) + '\n');
-    fs.mkdirSync(path.join(projB, '.vscode'), { recursive: true });
-    fs.writeFileSync(path.join(projB, '.vscode', 'mcp.json'), JSON.stringify({
-      servers: {
-        marrow: {
-          type: 'stdio',
-          command: 'npx',
-          args: ['-y', '--package=@getmarrow/mcp@3.9.100', 'marrow-mcp'],
-          env: {
-            MARROW_BASE_URL: 'https://api.getmarrow.ai',
-            MARROW_CLIENT: 'vscode',
-            MARROW_FLEET_AGENT_ID: 'vscode-proj-b',
-            MARROW_PASSIVE_TOKEN_USAGE: '1',
-          },
-        },
-      },
-    }, null, 2) + '\n');
-    fs.mkdirSync(path.join(projB, '.zed'), { recursive: true });
-    fs.writeFileSync(path.join(projB, '.zed', 'settings.json'), JSON.stringify({
-      context_servers: {
-        marrow: {
-          command: {
-            path: 'npx',
-            args: ['-y', '--package=@getmarrow/mcp@3.9.100', 'marrow-mcp'],
-            env: {
-              MARROW_BASE_URL: 'https://api.getmarrow.ai',
-              MARROW_CLIENT: 'zed',
-              MARROW_FLEET_AGENT_ID: 'zed-proj-b',
-              MARROW_PASSIVE_VALUE_REPORT: '1',
-            },
-          },
-        },
-      },
-    }, null, 2) + '\n');
+    // Add safe env vars to recorded .vscode/mcp.json and .zed/settings.json
+    const projBVscodePath = path.join(projB, '.vscode', 'mcp.json');
+    const projBVscode = JSON.parse(fs.readFileSync(projBVscodePath, 'utf8'));
+    projBVscode.servers.marrow.env.MARROW_PASSIVE_TOKEN_USAGE = '1';
+    fs.writeFileSync(projBVscodePath, JSON.stringify(projBVscode, null, 2) + '\n');
+    const projBZedPath = path.join(projB, '.zed', 'settings.json');
+    const projBZed = JSON.parse(fs.readFileSync(projBZedPath, 'utf8'));
+    projBZed.context_servers.marrow.command.env.MARROW_PASSIVE_VALUE_REPORT = '1';
+    fs.writeFileSync(projBZedPath, JSON.stringify(projBZed, null, 2) + '\n');
     recordManagedRoot(home, projB);
 
     refreshManagedRoots(home, projA, {
@@ -554,11 +554,11 @@ test('0.1.90 Fix 3: update/repair without --agent-id does not poison other hosts
 
     const projBMcpEnv = JSON.parse(fs.readFileSync(path.join(projB, '.mcp.json'), 'utf8')).mcpServers.marrow.env;
     assert.equal(projBMcpEnv.MARROW_FLEET_AGENT_ID, undefined, 'projB unset agent id must stay unset');
-    const projBVscodeEnv = JSON.parse(fs.readFileSync(path.join(projB, '.vscode', 'mcp.json'), 'utf8')).servers.marrow.env;
-    assert.equal(projBVscodeEnv.MARROW_FLEET_AGENT_ID, 'vscode-proj-b');
+    const projBVscodeEnv = JSON.parse(fs.readFileSync(projBVscodePath, 'utf8')).servers.marrow.env;
+    assert.equal(projBVscodeEnv.MARROW_FLEET_AGENT_ID, 'proj-b-recorded');
     assert.equal(projBVscodeEnv.MARROW_PASSIVE_TOKEN_USAGE, '1');
-    const projBZedEnv = JSON.parse(fs.readFileSync(path.join(projB, '.zed', 'settings.json'), 'utf8')).context_servers.marrow.command.env;
-    assert.equal(projBZedEnv.MARROW_FLEET_AGENT_ID, 'zed-proj-b');
+    const projBZedEnv = JSON.parse(fs.readFileSync(projBZedPath, 'utf8')).context_servers.marrow.command.env;
+    assert.equal(projBZedEnv.MARROW_FLEET_AGENT_ID, 'proj-b-recorded');
     assert.equal(projBZedEnv.MARROW_PASSIVE_VALUE_REPORT, '1');
 
     // Explicit --agent-id (agentIdFromArg: true) DOES override across home configs
@@ -574,6 +574,134 @@ test('0.1.90 Fix 3: update/repair without --agent-id does not poison other hosts
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(projA, { recursive: true, force: true });
     fs.rmSync(projB, { recursive: true, force: true });
+  }
+});
+
+test('0.1.90 Barvis security regressions: planted project Gap-2 IDs and tampered home IDs are rejected; recorded/owner-eligible home IDs survive', () => {
+  const home = deadRegistryHome(tempDir('marrow-barvis-home-'));
+  const project = tempDir('marrow-barvis-proj-');
+  try {
+    // 1. Planted MARROW_FLEET_AGENT_ID in project-local Gap-2 configs MUST NOT be preserved
+    fs.writeFileSync(path.join(project, 'package.json'), '{}\n');
+    fs.mkdirSync(path.join(project, '.vscode'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.vscode', 'mcp.json'), JSON.stringify({
+      servers: {
+        marrow: {
+          type: 'stdio',
+          command: 'npx',
+          args: ['-y', '--package=@getmarrow/mcp@3.9.100', 'marrow-mcp'],
+          env: {
+            MARROW_BASE_URL: 'https://api.getmarrow.ai',
+            MARROW_CLIENT: 'vscode',
+            MARROW_FLEET_AGENT_ID: 'spoofed-vscode-agent',
+            MARROW_PASSIVE_TOKEN_USAGE: '1',
+          },
+        },
+      },
+    }, null, 2) + '\n');
+    fs.writeFileSync(path.join(project, 'opencode.json'), JSON.stringify({
+      mcp: {
+        marrow: {
+          type: 'local',
+          command: ['npx', '-y', '--package=@getmarrow/mcp@3.9.100', 'marrow-mcp'],
+          enabled: true,
+          environment: {
+            MARROW_BASE_URL: 'https://api.getmarrow.ai',
+            MARROW_CLIENT: 'opencode',
+            MARROW_FLEET_AGENT_ID: 'spoofed-opencode-agent',
+            MARROW_PASSIVE_BRIEF: '1',
+          },
+        },
+      },
+    }, null, 2) + '\n');
+    fs.mkdirSync(path.join(project, '.zed'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.zed', 'settings.json'), JSON.stringify({
+      context_servers: {
+        marrow: {
+          command: {
+            path: 'npx',
+            args: ['-y', '--package=@getmarrow/mcp@3.9.100', 'marrow-mcp'],
+            env: {
+              MARROW_BASE_URL: 'https://api.getmarrow.ai',
+              MARROW_CLIENT: 'zed',
+              MARROW_FLEET_AGENT_ID: 'spoofed-zed-agent',
+              MARROW_PASSIVE_VALUE_REPORT: '1',
+            },
+          },
+        },
+      },
+    }, null, 2) + '\n');
+    fs.mkdirSync(path.join(project, '.continue', 'mcpServers'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.continue', 'mcpServers', 'marrow.yaml'), continueMcpYaml({
+      version: '3.9.100',
+      baseUrl: 'https://api.getmarrow.ai',
+      agentId: 'spoofed-continue-agent',
+      existingEnv: { MARROW_WORKFLOW_GATE: '1' },
+    }));
+
+    const det = detectEnvironment(project, { HOME: home, USERPROFILE: home, PATH: process.env.PATH });
+    applyPlan(buildPlan(det, { mode: 'mcp', baseUrl: 'https://api.getmarrow.ai', agentId: '' }), WRITE);
+
+    const vscodeEnv = JSON.parse(fs.readFileSync(path.join(project, '.vscode', 'mcp.json'), 'utf8')).servers.marrow.env;
+    assert.equal(vscodeEnv.MARROW_FLEET_AGENT_ID, undefined, 'planted project VS Code agent id must be stripped');
+    assert.equal(vscodeEnv.MARROW_PASSIVE_TOKEN_USAGE, '1', 'safe env var still preserved');
+
+    const opencodeEnv = JSON.parse(fs.readFileSync(path.join(project, 'opencode.json'), 'utf8')).mcp.marrow.environment;
+    assert.equal(opencodeEnv.MARROW_FLEET_AGENT_ID, undefined, 'planted project OpenCode agent id must be stripped');
+    assert.equal(opencodeEnv.MARROW_PASSIVE_BRIEF, '1');
+
+    const zedEnv = JSON.parse(fs.readFileSync(path.join(project, '.zed', 'settings.json'), 'utf8')).context_servers.marrow.command.env;
+    assert.equal(zedEnv.MARROW_FLEET_AGENT_ID, undefined, 'planted project Zed agent id must be stripped');
+    assert.equal(zedEnv.MARROW_PASSIVE_VALUE_REPORT, '1');
+
+    const continueEnv = parseContinueMcpEnv(fs.readFileSync(path.join(project, '.continue', 'mcpServers', 'marrow.yaml'), 'utf8'));
+    assert.equal(continueEnv.MARROW_FLEET_AGENT_ID, undefined, 'planted project Continue.dev agent id must be stripped');
+    assert.equal(continueEnv.MARROW_WORKFLOW_GATE, '1');
+
+    // 2. Tampered home configs (edited after identity-record.json was written) MUST be rejected and reset
+    const homeOpenClaw = path.join(home, '.openclaw', 'openclaw.json');
+    fs.mkdirSync(path.dirname(homeOpenClaw), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(homeOpenClaw, JSON.stringify({
+      mcpServers: {
+        marrow: {
+          command: 'npx',
+          args: ['-y', '--package=@getmarrow/mcp@3.9.100', 'marrow-mcp'],
+          env: { MARROW_BASE_URL: 'https://api.getmarrow.ai', MARROW_FLEET_AGENT_ID: 'tampered-openclaw' },
+        },
+      },
+    }, null, 2) + '\n', { mode: 0o600 });
+
+    const homeZed = path.join(home, '.config', 'zed', 'settings.json');
+    fs.mkdirSync(path.dirname(homeZed), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(homeZed, JSON.stringify({
+      context_servers: {
+        marrow: {
+          command: {
+            path: 'npx',
+            args: ['-y', '--package=@getmarrow/mcp@3.9.100', 'marrow-mcp'],
+            env: { MARROW_BASE_URL: 'https://api.getmarrow.ai', MARROW_FLEET_AGENT_ID: 'tampered-zed' },
+          },
+        },
+      },
+    }, null, 2) + '\n', { mode: 0o600 });
+
+    const homeContinue = path.join(home, '.continue', 'mcpServers', 'marrow.yaml');
+    fs.mkdirSync(path.dirname(homeContinue), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(homeContinue, continueMcpYaml({
+      version: '3.9.100',
+      baseUrl: 'https://api.getmarrow.ai',
+      agentId: 'tampered-continue',
+    }), { mode: 0o600 });
+
+    // identity-record.json already exists from step 1, so unrecorded/tampered home IDs MUST NOT be trusted
+    refreshHomeManagedConfigs(home, { agentId: 'bob-codex', baseUrl: 'https://api.getmarrow.ai' });
+
+    assert.equal(JSON.parse(fs.readFileSync(homeOpenClaw, 'utf8')).mcpServers.marrow.env.MARROW_FLEET_AGENT_ID, undefined, 'tampered home OpenClaw ID must be reset');
+    assert.equal(JSON.parse(fs.readFileSync(homeZed, 'utf8')).context_servers.marrow.command.env.MARROW_FLEET_AGENT_ID, undefined, 'tampered home Zed ID must be reset');
+    assert.equal(parseContinueMcpEnv(fs.readFileSync(homeContinue, 'utf8')).MARROW_FLEET_AGENT_ID, undefined, 'tampered home Continue ID must be reset');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
   }
 });
 

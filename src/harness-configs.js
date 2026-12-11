@@ -349,20 +349,11 @@ function continueMcpYaml({
   agentId = '',
   toolProfile = 'unset',
   existingEnv = null,
-  explicitAgentId = false,
-  preserveExistingAgentId = false,
 }) {
   const existing = existingEnv && typeof existingEnv === 'object' && !Array.isArray(existingEnv) ? existingEnv : {};
-  const trimmedAgentId = String(agentId || '').trim();
-  const rawExistingAgentId = typeof existing.MARROW_FLEET_AGENT_ID === 'string' ? existing.MARROW_FLEET_AGENT_ID.trim() : '';
-  const validExistingAgentId = rawExistingAgentId && !/^\$\{[^}]+\}$/.test(rawExistingAgentId) && !/[\r\n]/.test(rawExistingAgentId)
-    ? rawExistingAgentId
-    : '';
-  const finalAgentId = explicitAgentId === true && trimmedAgentId
-    ? trimmedAgentId
-    : validExistingAgentId
-      ? validExistingAgentId
-      : (preserveExistingAgentId !== true && trimmedAgentId ? trimmedAgentId : '');
+  // MARROW_FLEET_AGENT_ID is never blindly copied from existingEnv: callers must pass a
+  // vetted agentId (explicit --agent-id, allowlisted, recorded, or pre-record home-eligible).
+  const finalAgentId = String(agentId || '').trim();
   const reqProfile = String(toolProfile || 'unset').trim() || 'unset';
   const rawExistingProfile = typeof existing.MARROW_TOOL_PROFILE === 'string' ? existing.MARROW_TOOL_PROFILE.trim() : '';
   const finalProfile = reqProfile !== 'unset'
