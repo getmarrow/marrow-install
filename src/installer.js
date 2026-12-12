@@ -473,6 +473,9 @@ const GEMINI_NATIVE_HOOK_MATCHER = OWN_TOOL_MATCHERS.gemini;
 const GROK_NATIVE_HOOK_MATCHER = 'run_terminal_command|search_replace|write|spawn_subagent|use_tool|workflow|image_gen|image_edit|image_to_video|reference_to_video';
 const CODEX_HOOK_TIMEOUT_SECONDS = 5;
 const CODEX_SESSION_TIMEOUT_SECONDS = 3;
+// Antigravity's PreToolUse gating hook runs remote checks + permit verification; give it 15s
+// (matching Cursor gating hooks) so transient 4s/5s latency spikes don't fail-closed.
+const ANTIGRAVITY_PRE_ACTION_HOOK_TIMEOUT_SECONDS = 15;
 const GEMINI_HOOK_TIMEOUT_MS = 5000;
 const GEMINI_CLOSEOUT_TIMEOUT_MS = 3000;
 const NATIVE_EXPECTED_HOOKS = ['prompt', 'pre_action', 'action_result', 'session_end'];
@@ -2768,7 +2771,7 @@ function antigravityNativeHookFingerprint(settings) {
     expected_hooks: ['pre_action', 'action_result', 'turn_closeout'],
     explicitly_disabled: antigravityHooksExplicitlyDisabled(settings),
     configured: {
-      pre_action: exactAntigravityGroupedHookConfigured(marrow, 'PreToolUse', ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS),
+      pre_action: exactAntigravityGroupedHookConfigured(marrow, 'PreToolUse', ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, '*', ANTIGRAVITY_PRE_ACTION_HOOK_TIMEOUT_SECONDS),
       action_result: exactAntigravityGroupedHookConfigured(marrow, 'PostToolUse', ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS),
       turn_closeout: exactAntigravityFlatHookConfigured(marrow, 'Stop', ANTIGRAVITY_SESSION_END_HOOK_COMMAND, CODEX_SESSION_TIMEOUT_SECONDS),
     },
@@ -2785,7 +2788,7 @@ function upsertAntigravityHooks(hooksPath) {
     PreToolUse: [
       {
         matcher: '*',
-        hooks: [{ type: 'command', command: ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, timeout: CODEX_HOOK_TIMEOUT_SECONDS }],
+        hooks: [{ type: 'command', command: ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, timeout: ANTIGRAVITY_PRE_ACTION_HOOK_TIMEOUT_SECONDS }],
       },
     ],
     PostToolUse: [
@@ -3122,7 +3125,7 @@ function activationProfile(detection, plan, changes, client) {
   } else if (client === 'antigravity' && !antigravityHooksExplicitlyDisabled(antigravitySettings)) {
     const marrowSpec = antigravitySettings?.marrow;
     if (exactAntigravityGroupedHookConfigured(
-      marrowSpec, 'PreToolUse', targetCommand(ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND), '*', CODEX_HOOK_TIMEOUT_SECONDS,
+      marrowSpec, 'PreToolUse', targetCommand(ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND), '*', ANTIGRAVITY_PRE_ACTION_HOOK_TIMEOUT_SECONDS,
     )) observedHooks.push('pre_action');
     if (exactAntigravityGroupedHookConfigured(
       marrowSpec, 'PostToolUse', targetCommand(ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND), '*', CODEX_HOOK_TIMEOUT_SECONDS,
@@ -4129,7 +4132,7 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
     const antigravityConfigured = antigravityIdeConfigured || (!windowsHookWriteSkipped(detection, 'antigravity') && Boolean(antigravitySettings
       && !antigravityHooksExplicitlyDisabled(antigravitySettings)
       && exactAntigravityGroupedHookConfigured(
-        antigravitySettings.marrow, 'PreToolUse', ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS,
+        antigravitySettings.marrow, 'PreToolUse', ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, '*', ANTIGRAVITY_PRE_ACTION_HOOK_TIMEOUT_SECONDS,
       )
       && exactAntigravityGroupedHookConfigured(
         antigravitySettings.marrow, 'PostToolUse', ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS,
@@ -6643,7 +6646,10 @@ function printReport(report, sink) {
     }
     if (report.doctor.lifecycle_spool?.attention_required) {
       const sp = report.doctor.lifecycle_spool;
-      out(`- lifecycle spool backlog: ${sp.failed} failed${sp.auth_failed ? ` (${sp.auth_failed} auth-rejected)` : ''}, ${sp.pending} pending (max file ${sp.max_file_events}/${sp.capacity}). Fix: ${sp.exact_fix}\n`);
+      const quarantineHint = sp.auth_failed > 0
+        ? ` (for retired-agent auth-rejected dead letters, run: ${sp.quarantine_dead_fix || LIFECYCLE_SPOOL_QUARANTINE_DEAD_FIX})`
+        : '';
+      out(`- lifecycle spool backlog: ${sp.failed} failed${sp.auth_failed ? ` (${sp.auth_failed} auth-rejected)` : ''}, ${sp.pending} pending (max file ${sp.max_file_events}/${sp.capacity}). Fix: ${sp.exact_fix}${quarantineHint}\n`);
     }
     if (report.doctor.recommendedFix) out(`- recommended fix: ${report.doctor.recommendedFix}\n`);
     if (report.doctor.mcp_update_required) {
@@ -7303,6 +7309,7 @@ const LIFECYCLE_SPOOL_CAPACITY = 1000;
 const LIFECYCLE_SPOOL_NEAR_CAPACITY = 800;
 const LIFECYCLE_SPOOL_FILE_RE = /^mcp-[A-Za-z0-9._-]+\.json$/;
 const LIFECYCLE_SPOOL_DRAIN_FIX = 'npx -y --package=@getmarrow/mcp@latest marrow-mcp drain-spool';
+const LIFECYCLE_SPOOL_QUARANTINE_DEAD_FIX = 'npx -y --package=@getmarrow/mcp@latest marrow-mcp drain-spool --quarantine-dead';
 
 // Read-only, bounded inspection of ~/.marrow/spool/mcp-*.json for doctor and update.
 // Respects owner-only permissions and symlink safety; never mutates spool files or prints event payloads.
@@ -7321,6 +7328,7 @@ function inspectLifecycleSpool(home, options = {}) {
     skipped_files: 0,
     attention_required: false,
     exact_fix: null,
+    quarantine_dead_fix: null,
   };
   if (!home) return empty;
   const resolvedHome = path.resolve(home);
@@ -7466,6 +7474,7 @@ function inspectLifecycleSpool(home, options = {}) {
     skipped_files: skippedFiles,
     attention_required: attentionRequired,
     exact_fix: attentionRequired ? LIFECYCLE_SPOOL_DRAIN_FIX : null,
+    quarantine_dead_fix: authFailed > 0 ? LIFECYCLE_SPOOL_QUARANTINE_DEAD_FIX : null,
   };
 }
 
@@ -7481,7 +7490,10 @@ function spoolBacklogWarning(spool) {
   if (spool.near_capacity_files > 0) {
     parts.push(`spool near capacity (${spool.max_file_events}/${spool.capacity} events)`);
   }
-  return `Lifecycle spool backlog needs attention: ${parts.join(', ')}. Fix: ${LIFECYCLE_SPOOL_DRAIN_FIX}`;
+  const quarantineHint = spool.auth_failed > 0
+    ? ` (for retired-agent auth-rejected dead letters, run: ${spool.quarantine_dead_fix || LIFECYCLE_SPOOL_QUARANTINE_DEAD_FIX})`
+    : '';
+  return `Lifecycle spool backlog needs attention: ${parts.join(', ')}. Fix: ${LIFECYCLE_SPOOL_DRAIN_FIX}${quarantineHint}`;
 }
 
 function localControllerAgentId(root, client, configuredAgentId = '') {

@@ -260,13 +260,15 @@ test('0.1.90 Fix 2: inspectLifecycleSpool computes pending/failed/auth/capacity 
     assert.equal(res.skipped_files, expectedSkipped);
     assert.equal(res.attention_required, true);
     assert.equal(res.exact_fix, 'npx -y --package=@getmarrow/mcp@latest marrow-mcp drain-spool');
+    assert.equal(res.quarantine_dead_fix, 'npx -y --package=@getmarrow/mcp@latest marrow-mcp drain-spool --quarantine-dead');
 
     const warn = spoolBacklogWarning(res);
     assert.match(warn, /3 failed \(2 auth-rejected\)/);
     assert.match(warn, /2 pending/);
     assert.match(warn, /npx -y --package=@getmarrow\/mcp@latest marrow-mcp drain-spool/);
+    assert.match(warn, /npx -y --package=@getmarrow\/mcp@latest marrow-mcp drain-spool --quarantine-dead/);
 
-    // Near capacity (>= 800/1000 queued, 0 failed) still triggers attention_required
+    // Near capacity (>= 800/1000 queued, 0 failed) still triggers attention_required without --quarantine-dead hint
     const capHome = tempDir('marrow-spool-cap-');
     try {
       const queuedRows = Array.from({ length: 820 }, (_, i) => ({ event_id: `q${i}`, delivery_state: 'queued' }));
@@ -276,8 +278,11 @@ test('0.1.90 Fix 2: inspectLifecycleSpool computes pending/failed/auth/capacity 
       assert.equal(capRes.pending, 820);
       assert.equal(capRes.near_capacity_files, 1);
       assert.equal(capRes.attention_required, true);
-      assert.match(spoolBacklogWarning(capRes), /820\/1000/);
-      assert.match(spoolBacklogWarning(capRes), /npx -y --package=@getmarrow\/mcp@latest marrow-mcp drain-spool/);
+      assert.equal(capRes.quarantine_dead_fix, null);
+      const capWarn = spoolBacklogWarning(capRes);
+      assert.match(capWarn, /820\/1000/);
+      assert.match(capWarn, /npx -y --package=@getmarrow\/mcp@latest marrow-mcp drain-spool/);
+      assert.doesNotMatch(capWarn, /--quarantine-dead/);
     } finally {
       fs.rmSync(capHome, { recursive: true, force: true });
     }
@@ -325,10 +330,12 @@ test('0.1.90 Fix 2: doctor and update surface failed lifecycle spool warning wit
     printReport(doctorReport, (chunk) => { fullText += chunk; });
     assert.match(fullText, /lifecycle spool backlog: 1 failed \(1 auth-rejected\), 1 pending/);
     assert.match(fullText, /npx -y --package=@getmarrow\/mcp@latest marrow-mcp drain-spool/);
+    assert.match(fullText, /npx -y --package=@getmarrow\/mcp@latest marrow-mcp drain-spool --quarantine-dead/);
 
     let keylessText = '';
     printKeylessDoctor(doctorReport, (chunk) => { keylessText += chunk; });
     assert.match(keylessText, /npx -y --package=@getmarrow\/mcp@latest marrow-mcp drain-spool/);
+    assert.match(keylessText, /npx -y --package=@getmarrow\/mcp@latest marrow-mcp drain-spool --quarantine-dead/);
 
     // Update summary output
     const updateReport = await install({
