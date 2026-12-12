@@ -24,14 +24,17 @@ const {
 } = require('./controller-manager');
 const {
   ADAPTER_PROVENANCE,
+  CONTROLLER_SPOOL_AUTO_DRAIN_COOLDOWN_MS,
   HARNESS_CAPABILITY_REGISTRY,
   applyPlan,
+  autoDrainLifecycleSpool,
   buildPlan,
   detectAntigravityCli,
   detectEnvironment,
   detectGeminiCli,
   detectedClient,
   executableOnPath,
+  inspectLifecycleSpool,
   localControllerAgentId,
   maintenanceMcpRuntime,
   argumentLabel,
@@ -3114,21 +3117,37 @@ async function coverageOnly(parsed) {
   return readEnforcementCoverage(requestJson, parsed.options);
 }
 
-async function sidecarOnly(parsed) {
-  const options = parsed.options;
-  const root = path.resolve(process.env.MARROW_CONTROLLER_PROJECT_ROOT || process.cwd());
-  const managedMode = process.env.MARROW_CONTROLLER_MANAGED_MODE || 'auto';
+function createControllerMaintenanceHandler({
+  root,
+  managedMode = 'auto',
+  options = {},
+  env = process.env,
+  now = () => Date.now(),
+  maintenanceIntervalMs = 5 * 60_000,
+  spoolDrainCooldownMs = CONTROLLER_SPOOL_AUTO_DRAIN_COOLDOWN_MS,
+  spoolDrainTimeoutMs = undefined,
+  spoolDrainRunner = undefined,
+  detect = detectEnvironment,
+  resolveRuntime = maintenanceMcpRuntime,
+  planBuilder = buildPlan,
+  planApplier = applyPlan,
+  inspectSpool = inspectLifecycleSpool,
+  drainSpool = autoDrainLifecycleSpool,
+} = {}) {
   let lastMaintenanceAt = 0;
   let lastMaintenance = null;
-  const maintain = async () => {
-    if (lastMaintenance && Date.now() - lastMaintenanceAt < 5 * 60_000) return lastMaintenance;
-    const detection = detectEnvironment(root, process.env);
+  let lastSpoolDrainAt = 0;
+  let lastVerifiedMcpVersion = null;
+  return async () => {
+    const currentMs = now();
+    if (lastMaintenance && currentMs - lastMaintenanceAt < maintenanceIntervalMs) return lastMaintenance;
+    const detection = detect(root, env);
     // Maintenance re-applies the controller's own configured agent id and base URL. A different
     // value found in managed MCP config is replaced unless the owner allowlisted it, and the
     // divergence is reported. It never edits the owner's Hermes config. Hooks are written in
     // the local MCP runtime form (never npx); the copy is checked, never installed, here.
-    const mcpRuntime = maintenanceMcpRuntime(detection);
-    const plan = buildPlan(detection, {
+    const mcpRuntime = resolveRuntime(detection);
+    const plan = planBuilder(detection, {
       mode: managedMode,
       agentId: options.agentId,
       baseUrl: options.baseUrl,
@@ -3136,17 +3155,73 @@ async function sidecarOnly(parsed) {
       maintenance: true,
       mcpRuntime,
     });
-    const changes = applyPlan(plan, { yes: true, dryRun: false, doctor: false });
+    const changes = planApplier(plan, { yes: true, dryRun: false, doctor: false });
     const repaired = changes.filter((change) => change.applied).map((change) => change.label);
     const remaining = changes.filter((change) => change.changed && !change.applied).map((change) => change.label);
     const identityDivergence = changes.flatMap((change) => (change.identity_divergence || [])
       .map((divergence) => ({ ...divergence, path: change.path })));
-    lastMaintenanceAt = Date.now();
+
+    const currentRuntimeVersion = mcpRuntime?.version && ['present', 'installed', 'verified'].includes(mcpRuntime.state)
+      ? mcpRuntime.version
+      : null;
+    const runtimeVersionChanged = Boolean(
+      currentRuntimeVersion
+      && lastVerifiedMcpVersion
+      && currentRuntimeVersion !== lastVerifiedMcpVersion,
+    );
+    if (currentRuntimeVersion) lastVerifiedMcpVersion = currentRuntimeVersion;
+
+    let lifecycleSpoolDrain = null;
+    const drainCheckMs = now();
+    const cooldownElapsed = runtimeVersionChanged
+      || lastSpoolDrainAt === 0
+      || (drainCheckMs - lastSpoolDrainAt >= spoolDrainCooldownMs);
+    if (currentRuntimeVersion && String(options.apiKey || '').trim() && cooldownElapsed && detection?.home) {
+      try {
+        const spoolBefore = inspectSpool(detection.home);
+        const recoverableFailed = Math.max(0, (spoolBefore?.failed || 0) - (spoolBefore?.auth_failed || 0));
+        const hasControllerDrainWork = Boolean(
+          spoolBefore
+          && (spoolBefore.pending > 0 || recoverableFailed > 0 || (runtimeVersionChanged && spoolBefore.failed > 0)),
+        );
+        if (hasControllerDrainWork) {
+          lastSpoolDrainAt = drainCheckMs;
+          const drainResult = drainSpool({
+            home: detection.home,
+            apiKey: options.apiKey,
+            baseUrl: options.baseUrl,
+            agentId: options.agentId,
+            mcpRuntime,
+            spoolBefore,
+            mode: 'controller',
+            runtimeVersionChanged,
+            ...(spoolDrainTimeoutMs !== undefined ? { timeoutMs: spoolDrainTimeoutMs } : {}),
+            ...(typeof spoolDrainRunner === 'function' ? { runner: spoolDrainRunner } : {}),
+          });
+          if (drainResult?.attempted) {
+            lifecycleSpoolDrain = {
+              attempted: true,
+              ok: Boolean(drainResult.ok),
+              timed_out: Boolean(drainResult.timed_out),
+              drained: drainResult.drained || 0,
+              pending: drainResult.after?.pending ?? 0,
+              failed: drainResult.after?.failed ?? 0,
+              checked_at: new Date(drainCheckMs).toISOString(),
+            };
+          }
+        }
+      } catch {
+        // Non-fatal: periodic spool drain never interrupts controller maintenance.
+      }
+    }
+
+    lastMaintenanceAt = now();
     lastMaintenance = {
       state: remaining.length > 0 || identityDivergence.length > 0 ? 'attention_required' : repaired.length > 0 ? 'repaired' : 'clear',
       checked_at: new Date(lastMaintenanceAt).toISOString(),
       repaired,
       ...(identityDivergence.length ? { identity_divergence: identityDivergence } : {}),
+      ...(lifecycleSpoolDrain ? { lifecycle_spool_drain: lifecycleSpoolDrain } : {}),
       exact_fix: remaining.length > 0
         ? 'Run npx @getmarrow/install --repair in the managed project.'
         : identityDivergence.length > 0
@@ -3155,6 +3230,18 @@ async function sidecarOnly(parsed) {
     };
     return lastMaintenance;
   };
+}
+
+async function sidecarOnly(parsed) {
+  const options = parsed.options;
+  const root = path.resolve(process.env.MARROW_CONTROLLER_PROJECT_ROOT || process.cwd());
+  const managedMode = process.env.MARROW_CONTROLLER_MANAGED_MODE || 'auto';
+  const maintain = createControllerMaintenanceHandler({
+    root,
+    managedMode,
+    options,
+    env: process.env,
+  });
   const sidecar = await startGovernanceSidecar(options, {
     permit: (input) => issueActionPermit(requestJson, options, input),
     verify: (input) => verifyActionPermit(requestJson, options, input),
@@ -4703,6 +4790,7 @@ module.exports = {
   permitOnly,
   verifyPermitOnly,
   coverageOnly,
+  createControllerMaintenanceHandler,
   sidecarOnly,
   requestJson,
   controllerOnly,

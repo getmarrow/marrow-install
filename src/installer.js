@@ -6596,6 +6596,21 @@ function printReport(report, sink) {
   if (report.controller?.reason) out(`- reason: ${report.controller.reason}\n`);
   if (report.controller?.exact_fix) out(`- exact fix: ${report.controller.exact_fix}\n`);
 
+  if (report.lifecycle_spool_auto_drain?.attempted) {
+    const ad = report.lifecycle_spool_auto_drain;
+    out('\nLifecycle spool:\n');
+    if (ad.drained > 0) {
+      const remaining = ad.after.pending || ad.after.failed
+        ? ` (${ad.after.failed} failed, ${ad.after.pending} pending remaining)`
+        : ' (spool clear)';
+      out(`- lifecycle spool auto-drained: ${ad.drained} event(s) delivered${remaining}\n`);
+    } else if (!ad.ok) {
+      out(`- lifecycle spool auto-drain: deferred (${ad.timed_out ? 'timed out' : 'will retry later'})\n`);
+    } else {
+      out(`- lifecycle spool auto-drain: checked (${ad.after.failed} failed, ${ad.after.pending} pending remaining)\n`);
+    }
+  }
+
   if (report.writeMode === 'doctor') {
     const liveHere = !report.harnessReload?.required
       && report.doctor.mcpProcesses?.healthy !== false
@@ -7310,6 +7325,9 @@ const LIFECYCLE_SPOOL_NEAR_CAPACITY = 800;
 const LIFECYCLE_SPOOL_FILE_RE = /^mcp-[A-Za-z0-9._-]+\.json$/;
 const LIFECYCLE_SPOOL_DRAIN_FIX = 'npx -y --package=@getmarrow/mcp@latest marrow-mcp drain-spool';
 const LIFECYCLE_SPOOL_QUARANTINE_DEAD_FIX = 'npx -y --package=@getmarrow/mcp@latest marrow-mcp drain-spool --quarantine-dead';
+const LIFECYCLE_SPOOL_AUTO_DRAIN_TIMEOUT_MS = 8_000;
+const LIFECYCLE_SPOOL_AUTO_DRAIN_MAX_BUFFER = 64 * 1024;
+const CONTROLLER_SPOOL_AUTO_DRAIN_COOLDOWN_MS = 15 * 60_000;
 
 // Read-only, bounded inspection of ~/.marrow/spool/mcp-*.json for doctor and update.
 // Respects owner-only permissions and symlink safety; never mutates spool files or prints event payloads.
@@ -7494,6 +7512,196 @@ function spoolBacklogWarning(spool) {
     ? ` (for retired-agent auth-rejected dead letters, run: ${spool.quarantine_dead_fix || LIFECYCLE_SPOOL_QUARANTINE_DEAD_FIX})`
     : '';
   return `Lifecycle spool backlog needs attention: ${parts.join(', ')}. Fix: ${LIFECYCLE_SPOOL_DRAIN_FIX}${quarantineHint}`;
+}
+
+function verifiedLocalMcpBin({
+  home = null,
+  version = MCP_ADAPTER_VERSION,
+  integrity = null,
+  mcpRuntime = null,
+  platform = process.platform,
+} = {}) {
+  const safeRegularFile = (filePath, rootDir = null) => {
+    try {
+      const stat = fs.lstatSync(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink()) return false;
+      if (rootDir) {
+        const realRoot = fs.realpathSync(rootDir);
+        const realBin = fs.realpathSync(filePath);
+        if (!realBin.startsWith(`${realRoot}${path.sep}`)) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (mcpRuntime && ['present', 'installed', 'verified'].includes(mcpRuntime.state)
+    && (!version || mcpRuntime.version === version)
+    && typeof mcpRuntime.bin === 'string' && mcpRuntime.bin
+    && safeRegularFile(mcpRuntime.bin, mcpRuntime.directory || null)) {
+    return { bin: mcpRuntime.bin, version: mcpRuntime.version || version || null };
+  }
+  if (home && version) {
+    const expectedIntegrity = integrity || (version === MCP_ADAPTER_VERSION ? MCP_ADAPTER_INTEGRITY : null);
+    const verified = expectedIntegrity ? verifyMcpRuntime(home, version, expectedIntegrity, { platform }) : null;
+    if (verified && typeof verified.bin === 'string' && verified.bin
+      && safeRegularFile(verified.bin, verified.directory || null)) {
+      return { bin: verified.bin, version: verified.version || version };
+    }
+  }
+  return null;
+}
+
+// Non-fatal, bounded automatic `marrow-mcp drain-spool` via the verified local MCP runtime only.
+// Never uses npx or shell interpolation, never passes --quarantine-dead, and never leaks secrets.
+function autoDrainLifecycleSpool(options = {}) {
+  const home = options.home ? path.resolve(options.home) : null;
+  const inspectOpts = options.platform ? { platform: options.platform } : {};
+  const before = options.spoolBefore || (home ? inspectLifecycleSpool(home, inspectOpts) : inspectLifecycleSpool(null));
+  const mode = options.mode === 'controller' ? 'controller' : 'setup';
+  const runtimeVersionChanged = options.runtimeVersionChanged === true;
+  const recoverableFailed = Math.max(0, (before.failed || 0) - (before.auth_failed || 0));
+  const hasBacklog = mode === 'controller'
+    ? (before.pending > 0 || recoverableFailed > 0 || (runtimeVersionChanged && before.failed > 0))
+    : (before.pending > 0 || before.failed > 0);
+  const skipped = (reason) => ({
+    attempted: false,
+    skipped_reason: reason,
+    ok: false,
+    timed_out: false,
+    drained: 0,
+    before: { pending: before.pending, failed: before.failed, auth_failed: before.auth_failed },
+    after: { pending: before.pending, failed: before.failed, auth_failed: before.auth_failed },
+    spool: before,
+  });
+  if (!home || !hasBacklog) return skipped('no_backlog');
+
+  const apiKey = String(options.apiKey || '').trim();
+  if (!apiKey) return skipped('no_credentials');
+
+  let safeBaseUrl = '';
+  if (options.baseUrl !== undefined && options.baseUrl !== null && String(options.baseUrl).trim() !== '') {
+    try {
+      safeBaseUrl = assertSafeBaseUrl(String(options.baseUrl).trim(), 'MARROW_BASE_URL');
+    } catch {
+      return skipped('unsafe_base_url');
+    }
+  }
+
+  const targetVersion = options.mcpTarget?.version || options.mcpRuntime?.version || MCP_ADAPTER_VERSION;
+  const targetIntegrity = options.mcpTarget?.integrity || null;
+  const runtimePlatform = options.hookPlatform || options.platform || process.platform;
+  const local = verifiedLocalMcpBin({
+    home,
+    version: targetVersion,
+    integrity: targetIntegrity,
+    mcpRuntime: options.mcpRuntime || null,
+    platform: runtimePlatform,
+  });
+  if (!local) return skipped('local_runtime_unavailable');
+
+  const command = options.execPath || process.execPath;
+  const args = [local.bin, 'drain-spool'];
+  const timeout = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : LIFECYCLE_SPOOL_AUTO_DRAIN_TIMEOUT_MS;
+  const agentId = String(options.agentId || '').trim();
+  const childEnv = {
+    ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+    ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
+    ...(process.env.COMSPEC ? { COMSPEC: process.env.COMSPEC } : {}),
+    ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+    ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
+    ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
+    ...(process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
+    ...(process.env.HTTPS_PROXY ? { HTTPS_PROXY: process.env.HTTPS_PROXY } : {}),
+    ...(process.env.HTTP_PROXY ? { HTTP_PROXY: process.env.HTTP_PROXY } : {}),
+    ...(process.env.NO_PROXY ? { NO_PROXY: process.env.NO_PROXY } : {}),
+    HOME: home,
+    USERPROFILE: home,
+    MARROW_API_KEY: apiKey,
+    ...(safeBaseUrl ? { MARROW_BASE_URL: safeBaseUrl } : {}),
+    ...(agentId ? { MARROW_FLEET_AGENT_ID: agentId } : {}),
+  };
+  const invocation = {
+    command,
+    args,
+    cwd: home,
+    env: childEnv,
+    encoding: 'utf8',
+    timeout,
+    maxBuffer: LIFECYCLE_SPOOL_AUTO_DRAIN_MAX_BUFFER,
+    shell: false,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  };
+
+  let result = null;
+  let errorCode = null;
+  let timedOut = false;
+  try {
+    result = typeof options.runner === 'function'
+      ? options.runner(invocation)
+      : spawnSync(command, args, {
+        cwd: invocation.cwd,
+        env: invocation.env,
+        encoding: invocation.encoding,
+        timeout: invocation.timeout,
+        maxBuffer: invocation.maxBuffer,
+        shell: false,
+        windowsHide: true,
+        stdio: invocation.stdio,
+      });
+  } catch (error) {
+    timedOut = error?.code === 'ETIMEDOUT';
+    errorCode = timedOut ? 'timeout' : 'spawn_error';
+  }
+
+  let parsed = null;
+  if (result && typeof result.stdout === 'string' && result.stdout.trim()) {
+    try {
+      const candidate = JSON.parse(result.stdout.trim());
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) parsed = candidate;
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!errorCode && result) {
+    if (result.error) {
+      timedOut = result.error.code === 'ETIMEDOUT';
+      errorCode = timedOut ? 'timeout' : 'spawn_error';
+    } else if (result.signal) {
+      timedOut = result.signal === 'SIGTERM' || result.signal === 'SIGKILL';
+      errorCode = timedOut ? 'timeout' : 'terminated';
+    } else if (result.status !== 0 && !(parsed && typeof parsed.lifecycle_spool === 'object')) {
+      errorCode = 'nonzero_exit';
+    }
+  } else if (!errorCode && !result) {
+    errorCode = 'spawn_error';
+  }
+
+  const after = inspectLifecycleSpool(home, inspectOpts);
+  const reportedDrained = Number.isInteger(parsed?.lifecycle_spool?.drained) && parsed.lifecycle_spool.drained >= 0
+    ? parsed.lifecycle_spool.drained
+    : Number.isInteger(parsed?.drained) && parsed.drained >= 0
+    ? parsed.drained
+    : null;
+  const observedDrained = Math.max(0, (before.pending + before.failed) - (after.pending + after.failed));
+  const drained = reportedDrained !== null ? reportedDrained : observedDrained;
+  const ok = !errorCode;
+
+  return {
+    attempted: true,
+    ok,
+    timed_out: timedOut,
+    drained,
+    before: { pending: before.pending, failed: before.failed, auth_failed: before.auth_failed },
+    after: { pending: after.pending, failed: after.failed, auth_failed: after.auth_failed },
+    runtime_version: local.version,
+    ...(errorCode ? { error: errorCode } : {}),
+    spool: after,
+  };
 }
 
 function localControllerAgentId(root, client, configuredAgentId = '') {
@@ -7836,10 +8044,37 @@ async function install(options) {
     selfTest,
     agentId: configuredAgentId,
   });
-  const lifecycleSpool = (options.doctor || options.update || options.repair)
-    ? inspectLifecycleSpool(detection.home, options.platform ? { platform: options.platform } : {})
+  const inspectSpoolOpts = options.platform ? { platform: options.platform } : {};
+  let lifecycleSpool = (options.doctor || options.update || options.repair || isWritePass)
+    ? inspectLifecycleSpool(detection.home, inspectSpoolOpts)
     : null;
-  const lifecycleSpoolWarn = spoolBacklogWarning(lifecycleSpool);
+  let lifecycleSpoolAutoDrain = null;
+  if (isWritePass && lifecycleSpool && (lifecycleSpool.pending > 0 || lifecycleSpool.failed > 0)) {
+    const drainOutcome = autoDrainLifecycleSpool({
+      home: detection.home,
+      apiKey: options.apiKey,
+      baseUrl: options.baseUrl,
+      agentId: configuredAgentId,
+      mcpRuntime: options.mcpRuntime,
+      mcpTarget,
+      spoolBefore: lifecycleSpool,
+      mode: 'setup',
+      platform: options.platform,
+      hookPlatform: options.hookPlatform,
+      execPath: options.spoolDrainExecPath,
+      timeoutMs: options.spoolDrainTimeoutMs,
+      runner: options.spoolDrainRunner,
+    });
+    lifecycleSpool = drainOutcome.spool;
+    if (drainOutcome.attempted) {
+      const { spool: _spool, ...summary } = drainOutcome;
+      lifecycleSpoolAutoDrain = summary;
+    }
+  }
+  const shouldExposeLifecycleSpool = Boolean(
+    lifecycleSpool && (options.doctor || options.update || options.repair || lifecycleSpool.attention_required || lifecycleSpoolAutoDrain),
+  );
+  const lifecycleSpoolWarn = spoolBacklogWarning(shouldExposeLifecycleSpool ? lifecycleSpool : null);
   const report = {
     root: detection.root,
     adapterProvenance: adapterProvenanceForMcpTarget(mcpTarget),
@@ -7900,6 +8135,7 @@ async function install(options) {
     ...(plan.update_skipped ? { update_skipped: plan.update_skipped } : {}),
     ...(plan.skipped_hosts ? { skipped_hosts: plan.skipped_hosts } : {}),
     risk_warnings: riskList,
+    ...(lifecycleSpoolAutoDrain ? { lifecycle_spool_auto_drain: lifecycleSpoolAutoDrain } : {}),
     doctor: {
       claude_settings: claudeSettings,
       ...(plan.skipped_hosts ? { skipped_hosts: plan.skipped_hosts } : {}),
@@ -7917,7 +8153,7 @@ async function install(options) {
       stale_hooks: staleHooks,
       mcpProcesses: reportedMcpProcesses,
       mcpConfigurations,
-      ...(lifecycleSpool ? { lifecycle_spool: lifecycleSpool } : {}),
+      ...(shouldExposeLifecycleSpool ? { lifecycle_spool: lifecycleSpool } : {}),
       ahead_unverified_versions: aheadUnverifiedVersions,
       automatic_mcp_repair_suppressed: automaticMcpRepairSuppressed,
       registry_verification_action: registryVerificationAction,
@@ -8075,6 +8311,13 @@ function installSummaryLines(report, options) {
   }
   const staleProcessLine = staleProcessSummaryLine(report.doctor?.mcpProcesses);
   if (staleProcessLine) lines.push(`Warning: ${staleProcessLine}`);
+  if (report.lifecycle_spool_auto_drain?.attempted && report.lifecycle_spool_auto_drain.drained > 0) {
+    const ad = report.lifecycle_spool_auto_drain;
+    const remaining = ad.after.pending || ad.after.failed
+      ? ` (${ad.after.failed} failed, ${ad.after.pending} pending remaining)`
+      : '';
+    lines.push(`Lifecycle spool auto-drained: ${ad.drained} event(s) delivered${remaining}.`);
+  }
   const spoolWarn = spoolBacklogWarning(report.doctor?.lifecycle_spool);
   if (spoolWarn) lines.push(`Warning: ${spoolWarn}`);
   const reload = report.harnessReload || {};
@@ -8194,10 +8437,39 @@ function runPostPluginUpdate(options, updatePath, { out = (line) => process.stdo
   });
   const staleLine = staleProcessSummaryLine(procs);
   if (staleLine) out(`Warning: ${staleLine}`);
-  const lifecycleSpool = inspectLifecycleSpool(home, options.platform ? { platform: options.platform } : {});
+  let lifecycleSpool = inspectLifecycleSpool(home, options.platform ? { platform: options.platform } : {});
+  let lifecycleSpoolAutoDrain = null;
+  if (String(options.apiKey || '').trim() && (lifecycleSpool.pending > 0 || lifecycleSpool.failed > 0)) {
+    const drainOutcome = autoDrainLifecycleSpool({
+      home,
+      apiKey: options.apiKey,
+      baseUrl: options.baseUrl,
+      agentId: options.agentId,
+      mcpRuntime: runtimeResult,
+      mcpTarget,
+      spoolBefore: lifecycleSpool,
+      mode: 'setup',
+      platform: options.platform,
+      hookPlatform: options.hookPlatform,
+      execPath: options.spoolDrainExecPath,
+      timeoutMs: options.spoolDrainTimeoutMs,
+      runner: options.spoolDrainRunner,
+    });
+    lifecycleSpool = drainOutcome.spool;
+    if (drainOutcome.attempted) {
+      const { spool: _spool, ...summary } = drainOutcome;
+      lifecycleSpoolAutoDrain = summary;
+      if (summary.drained > 0) {
+        const remaining = summary.after.pending || summary.after.failed
+          ? ` (${summary.after.failed} failed, ${summary.after.pending} pending remaining)`
+          : '';
+        out(`Lifecycle spool auto-drained: ${summary.drained} event(s) delivered${remaining}.`);
+      }
+    }
+  }
   const spoolWarn = spoolBacklogWarning(lifecycleSpool);
   if (spoolWarn) out(`Warning: ${spoolWarn}`);
-  return { projectChanges, homeChanges, managedRoots, runtimeResult, mcpProcesses: procs, lifecycleSpool };
+  return { projectChanges, homeChanges, managedRoots, runtimeResult, mcpProcesses: procs, lifecycleSpool, ...(lifecycleSpoolAutoDrain ? { lifecycleSpoolAutoDrain } : {}) };
 }
 
 function writeInstallLog(home, text) {
@@ -8361,6 +8633,9 @@ module.exports = {
   inspectSdkDependency,
   inspectLifecycleSpool,
   spoolBacklogWarning,
+  autoDrainLifecycleSpool,
+  CONTROLLER_SPOOL_AUTO_DRAIN_COOLDOWN_MS,
+  LIFECYCLE_SPOOL_AUTO_DRAIN_TIMEOUT_MS,
   inspectMcpProcesses,
   inspectMcpConfigurations,
   staleProcessSummaryLine,

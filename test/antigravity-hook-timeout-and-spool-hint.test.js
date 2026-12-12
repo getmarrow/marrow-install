@@ -8,8 +8,11 @@ const test = require('node:test');
 
 const PINS = require('../src/pins');
 const {
+  CONTROLLER_SPOOL_AUTO_DRAIN_COOLDOWN_MS,
+  LIFECYCLE_SPOOL_AUTO_DRAIN_TIMEOUT_MS,
   activationProfile,
   applyPlan,
+  autoDrainLifecycleSpool,
   buildPlan,
   defaultHarnessInstallMatrix,
   detectEnvironment,
@@ -22,7 +25,9 @@ const {
   spoolBacklogWarning,
   upsertAntigravityHooks,
 } = require('../src/installer');
-const { delocalizeHookCommand } = require('../src/mcp-runtime');
+const { createControllerMaintenanceHandler } = require('../src/governed-runner');
+const { delocalizeHookCommand, verifyMcpRuntime } = require('../src/mcp-runtime');
+const { fakePackageInstall, fakeRuntime } = require('./support/fake-runtime');
 
 const DEFAULT_URL = 'https://api.getmarrow.ai';
 
@@ -326,5 +331,356 @@ test('doctor spool backlog prints --quarantine-dead hint only when auth-rejected
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(authHome, { recursive: true, force: true });
     fs.rmSync(nonAuthHome, { recursive: true, force: true });
+  }
+});
+
+test('setup and update auto-drain active spool backlog via verified local runtime, clear stale warnings, and skip on doctor/dry-run/empty', async () => {
+  const root = tempDir('marrow-autodrain-proj-');
+  const home = deadRegistryHome(tempDir('marrow-autodrain-home-'));
+  const secretKey = 'mrw_fixture_secret_key_never_leaked_12345';
+  try {
+    fs.writeFileSync(path.join(root, 'package.json'), '{}\n');
+    fs.writeFileSync(path.join(root, '.mcp.json'), JSON.stringify({
+      mcpServers: { marrow: { command: 'node', args: ['-e', '0'], env: { MARROW_BASE_URL: DEFAULT_URL } } },
+    }, null, 2) + '\n');
+
+    // Install a genuine verified local runtime under home/.marrow/runtime/mcp/<version>
+    fakeRuntime(home, PINS.MCP_ADAPTER_VERSION, 'echo ok');
+    const verified = verifyMcpRuntime(home, PINS.MCP_ADAPTER_VERSION, PINS.MCP_ADAPTER_INTEGRITY);
+    assert.ok(verified && verified.bin, 'verified local MCP runtime must be present');
+
+    const spoolFile = writeSpoolFile(home, 'mcp-active11111111111111.json', [
+      { event_id: 'e1', delivery_state: 'queued' },
+      { event_id: 'e2', delivery_state: 'dead_letter', last_status: 503, retry_reason: 'transient_upstream' },
+    ]);
+
+    // 1. Read-only `doctor` MUST NEVER invoke auto-drain even with backlog + credentials + local runtime
+    let doctorCalls = 0;
+    await install({
+      cwd: root,
+      home,
+      mode: 'mcp',
+      doctor: true,
+      yes: false,
+      dryRun: false,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      seatbeltStatus: false,
+      controller: false,
+      apiKey: secretKey,
+      baseUrl: DEFAULT_URL,
+      agentId: 'agent-autodrain',
+      processCommands: [],
+      spoolDrainRunner: () => {
+        doctorCalls += 1;
+        return { status: 0, stdout: '{}', stderr: '' };
+      },
+    });
+    assert.equal(doctorCalls, 0, 'read-only doctor must never auto-drain');
+
+    // 2. `--dry-run` MUST NEVER invoke auto-drain
+    let dryRunCalls = 0;
+    await install({
+      cwd: root,
+      home,
+      mode: 'mcp',
+      yes: true,
+      dryRun: true,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      controller: false,
+      apiKey: secretKey,
+      baseUrl: DEFAULT_URL,
+      agentId: 'agent-autodrain',
+      processCommands: [],
+      spoolDrainRunner: () => {
+        dryRunCalls += 1;
+        return { status: 0, stdout: '{}', stderr: '' };
+      },
+    });
+    assert.equal(dryRunCalls, 0, 'dry-run must never auto-drain');
+
+    // 3. `update` (write pass) invokes verified local `drain-spool`, clears backlog, and omits stale warning
+    const invocations = [];
+    const updateReport = await install({
+      cwd: root,
+      home,
+      mode: 'mcp',
+      update: true,
+      repair: true,
+      updateOnly: true,
+      yes: true,
+      dryRun: false,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      controller: false,
+      apiKey: secretKey,
+      baseUrl: DEFAULT_URL,
+      agentId: 'agent-autodrain',
+      mcpRuntimeInstall: fakePackageInstall('echo ok'),
+      mcpRuntimeProgress: () => {},
+      processCommands: [],
+      spoolDrainRunner: (inv) => {
+        invocations.push(inv);
+        // Simulate drain-spool delivering all queued/recoverable events
+        fs.writeFileSync(spoolFile, '[]\n', { mode: 0o600 });
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            scope: 'current_credential_namespace',
+            legacy_namespace_debt: false,
+            lifecycle_spool: { state: 'clear', pending: 0, failed: 0 },
+          }),
+          stderr: '',
+        };
+      },
+    });
+    assert.equal(invocations.length, 1);
+    assert.equal(invocations[0].command, process.execPath);
+    assert.deepEqual(invocations[0].args, [verified.bin, 'drain-spool']);
+    assert.equal(invocations[0].shell, false);
+    assert.equal(invocations[0].timeout, LIFECYCLE_SPOOL_AUTO_DRAIN_TIMEOUT_MS);
+    assert.equal(invocations[0].env.MARROW_API_KEY, secretKey);
+    assert.equal(invocations[0].env.MARROW_BASE_URL, DEFAULT_URL);
+    assert.equal(invocations[0].env.MARROW_FLEET_AGENT_ID, 'agent-autodrain');
+    assert.ok(!invocations[0].args.includes('--quarantine-dead'), 'auto-drain must never pass --quarantine-dead');
+
+    assert.equal(updateReport.lifecycle_spool_auto_drain.attempted, true);
+    assert.equal(updateReport.lifecycle_spool_auto_drain.ok, true);
+    assert.equal(updateReport.lifecycle_spool_auto_drain.drained, 2);
+    assert.equal(updateReport.doctor.lifecycle_spool.attention_required, false);
+    assert.equal(updateReport.doctor.lifecycle_spool.pending, 0);
+    assert.equal(updateReport.doctor.lifecycle_spool.failed, 0);
+    assert.equal(updateReport.warnings.some((w) => w.includes('Lifecycle spool backlog')), false, 'cleared backlog must not leave stale warning');
+
+    const { lines: summaryLines } = installSummaryLines(updateReport, { update: true, controller: false });
+    assert.ok(summaryLines.some((l) => l.includes('Lifecycle spool auto-drained: 2 event(s) delivered.')), summaryLines.join('\n'));
+    assert.equal(summaryLines.some((l) => l.includes('Lifecycle spool backlog')), false, 'summary must not print stale backlog warning after full drain');
+
+    let reportText = '';
+    printReport(updateReport, (chunk) => { reportText += chunk; });
+    assert.match(reportText, /lifecycle spool auto-drained: 2 event\(s\) delivered \(spool clear\)/);
+    assert.doesNotMatch(reportText, /lifecycle spool backlog:/);
+    assert.doesNotMatch(JSON.stringify(updateReport), new RegExp(secretKey));
+    assert.doesNotMatch(reportText, new RegExp(secretKey));
+
+    // 4. Clean spool (backlog === 0) skips auto-drain cleanly on `setup` (`yes: true`)
+    let emptyCalls = 0;
+    const emptyReport = await install({
+      cwd: root,
+      home,
+      mode: 'mcp',
+      yes: true,
+      dryRun: false,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      controller: false,
+      apiKey: secretKey,
+      baseUrl: DEFAULT_URL,
+      agentId: 'agent-autodrain',
+      mcpRuntimeInstall: fakePackageInstall('echo ok'),
+      mcpRuntimeProgress: () => {},
+      processCommands: [],
+      spoolDrainRunner: () => {
+        emptyCalls += 1;
+        return { status: 0, stdout: '{}', stderr: '' };
+      },
+    });
+    assert.equal(emptyCalls, 0, 'zero backlog must skip auto-drain');
+    assert.equal(emptyReport.lifecycle_spool_auto_drain, undefined);
+
+    // 5. Partial drain (queued delivered, retired-agent auth-rejected remains) + timeout/offline non-fatal handling
+    writeSpoolFile(home, 'mcp-active11111111111111.json', [
+      { event_id: 'e3', delivery_state: 'queued' },
+      { event_id: 'e4', delivery_state: 'dead_letter', last_status: 401, retry_reason: 'authentication_rejected' },
+    ]);
+    const partialReport = await install({
+      cwd: root,
+      home,
+      mode: 'mcp',
+      yes: true,
+      dryRun: false,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      controller: false,
+      apiKey: secretKey,
+      baseUrl: DEFAULT_URL,
+      agentId: 'agent-autodrain',
+      mcpRuntimeInstall: fakePackageInstall('echo ok'),
+      mcpRuntimeProgress: () => {},
+      processCommands: [],
+      spoolDrainRunner: () => {
+        fs.writeFileSync(spoolFile, JSON.stringify([
+          { event_id: 'e4', delivery_state: 'dead_letter', last_status: 401, retry_reason: 'authentication_rejected' },
+        ]) + '\n', { mode: 0o600 });
+        return {
+          status: 2,
+          stdout: JSON.stringify({
+            ok: false,
+            scope: 'current_credential_namespace',
+            legacy_namespace_debt: true,
+            lifecycle_spool: { state: 'attention_required', pending: 0, failed: 1 },
+          }),
+          stderr: '',
+        };
+      },
+    });
+    assert.equal(partialReport.lifecycle_spool_auto_drain.attempted, true);
+    assert.equal(partialReport.lifecycle_spool_auto_drain.ok, true);
+    assert.equal(partialReport.lifecycle_spool_auto_drain.drained, 1);
+    assert.equal(partialReport.doctor.lifecycle_spool.failed, 1);
+    assert.equal(partialReport.doctor.lifecycle_spool.auth_failed, 1);
+    const { lines: partialLines } = installSummaryLines(partialReport, { controller: false });
+    assert.ok(partialLines.some((l) => l.includes('Lifecycle spool auto-drained: 1 event(s) delivered (1 failed, 0 pending remaining).')));
+    assert.ok(partialLines.some((l) => l.includes('marrow-mcp drain-spool --quarantine-dead')));
+
+    // Timeout / offline failure is strictly non-fatal and never leaks secrets
+    const timeoutReport = await install({
+      cwd: root,
+      home,
+      mode: 'mcp',
+      update: true,
+      repair: true,
+      updateOnly: true,
+      yes: true,
+      dryRun: false,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      controller: false,
+      apiKey: secretKey,
+      baseUrl: DEFAULT_URL,
+      agentId: 'agent-autodrain',
+      mcpRuntimeInstall: fakePackageInstall('echo ok'),
+      mcpRuntimeProgress: () => {},
+      processCommands: [],
+      spoolDrainRunner: () => ({
+        status: null,
+        signal: 'SIGTERM',
+        error: Object.assign(new Error(`timed out with ${secretKey}`), { code: 'ETIMEDOUT' }),
+        stdout: '',
+        stderr: `secret ${secretKey}`,
+      }),
+    });
+    assert.equal(timeoutReport.lifecycle_spool_auto_drain.attempted, true);
+    assert.equal(timeoutReport.lifecycle_spool_auto_drain.ok, false);
+    assert.equal(timeoutReport.lifecycle_spool_auto_drain.timed_out, true);
+    assert.equal(timeoutReport.lifecycle_spool_auto_drain.error, 'timeout');
+    assert.doesNotMatch(JSON.stringify(timeoutReport), new RegExp(secretKey));
+
+    // Missing verified local runtime skips safely without falling back to npx
+    const noRuntimeHome = deadRegistryHome(tempDir('marrow-autodrain-noruntime-'));
+    try {
+      writeSpoolFile(noRuntimeHome, 'mcp-pending2222222222222.json', [{ event_id: 'q1', delivery_state: 'queued' }]);
+      let noRuntimeCalls = 0;
+      const skipped = autoDrainLifecycleSpool({
+        home: noRuntimeHome,
+        apiKey: secretKey,
+        baseUrl: DEFAULT_URL,
+        mcpRuntime: null,
+        runner: () => {
+          noRuntimeCalls += 1;
+          return { status: 0, stdout: '{}', stderr: '' };
+        },
+      });
+      assert.equal(noRuntimeCalls, 0);
+      assert.equal(skipped.attempted, false);
+      assert.equal(skipped.skipped_reason, 'local_runtime_unavailable');
+    } finally {
+      fs.rmSync(noRuntimeHome, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('controller maintenance tick runs rate-limited bounded drain-spool and bypasses cooldown on runtime version upgrade', async () => {
+  const root = tempDir('marrow-ctrl-drain-proj-');
+  const home = deadRegistryHome(tempDir('marrow-ctrl-drain-home-'));
+  const secretKey = 'mrw_fixture_ctrl_secret_98765';
+  try {
+    fs.writeFileSync(path.join(root, 'package.json'), '{}\n');
+    fakeRuntime(home, PINS.MCP_ADAPTER_VERSION, 'echo ok');
+    const verifiedV1 = verifyMcpRuntime(home, PINS.MCP_ADAPTER_VERSION, PINS.MCP_ADAPTER_INTEGRITY);
+    assert.ok(verifiedV1 && verifiedV1.bin);
+
+    // Fake second verified runtime directory to simulate a runtime upgrade on a later tick
+    const v2Dir = path.join(home, '.marrow', 'runtime', 'mcp', '3.9.999');
+    fs.mkdirSync(v2Dir, { recursive: true, mode: 0o700 });
+    const v2Bin = path.join(v2Dir, 'cli.js');
+    fs.writeFileSync(v2Bin, '// v2 stub\n', { mode: 0o600 });
+    let activeRuntime = verifiedV1;
+
+    let clock = 1_700_000_000_000;
+    const calls = [];
+    const spoolFile = writeSpoolFile(home, 'mcp-ctrl3333333333333333.json', [
+      { event_id: 'c1', delivery_state: 'queued' },
+    ]);
+
+    const maintain = createControllerMaintenanceHandler({
+      root,
+      managedMode: 'mcp',
+      options: { apiKey: secretKey, baseUrl: DEFAULT_URL, agentId: 'ctrl-agent', client: 'antigravity' },
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      now: () => clock,
+      maintenanceIntervalMs: 5 * 60_000,
+      spoolDrainCooldownMs: CONTROLLER_SPOOL_AUTO_DRAIN_COOLDOWN_MS,
+      resolveRuntime: () => activeRuntime,
+      planBuilder: () => ({ mode: 'mcp', writes: [] }),
+      planApplier: () => [],
+      spoolDrainRunner: (inv) => {
+        calls.push({ at: clock, args: inv.args, timeout: inv.timeout, shell: inv.shell });
+        fs.writeFileSync(spoolFile, '[]\n', { mode: 0o600 });
+        return { status: 0, stdout: JSON.stringify({ ok: true, lifecycle_spool: { state: 'clear', pending: 0, failed: 0 } }), stderr: '' };
+      },
+    });
+
+    // Tick 1 at t=0: pending backlog exists -> drains immediately
+    const tick1 = await maintain();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].args, [verifiedV1.bin, 'drain-spool']);
+    assert.equal(calls[0].shell, false);
+    assert.equal(calls[0].timeout, LIFECYCLE_SPOOL_AUTO_DRAIN_TIMEOUT_MS);
+    assert.equal(tick1.lifecycle_spool_drain.attempted, true);
+    assert.equal(tick1.lifecycle_spool_drain.drained, 1);
+
+    // Tick 2 at t=+6 min (maintenance interval elapsed, but 15-min drain cooldown active) -> must NOT drain
+    clock += 6 * 60_000;
+    writeSpoolFile(home, 'mcp-ctrl3333333333333333.json', [{ event_id: 'c2', delivery_state: 'queued' }]);
+    const tick2 = await maintain();
+    assert.equal(calls.length, 1, '15-minute cooldown must prevent repeated draining on next maintenance tick');
+    assert.equal(tick2.lifecycle_spool_drain, undefined);
+
+    // Tick 3 at t=+12 min (still inside 15-min cooldown), BUT runtime version upgraded -> bypasses cooldown!
+    clock += 6 * 60_000;
+    activeRuntime = { state: 'verified', version: '3.9.999', directory: v2Dir, bin: v2Bin };
+    const tick3 = await maintain();
+    assert.equal(calls.length, 2, 'verified runtime version upgrade must trigger immediate drain-spool');
+    assert.deepEqual(calls[1].args, [v2Bin, 'drain-spool']);
+    assert.equal(tick3.lifecycle_spool_drain.attempted, true);
+    assert.equal(tick3.lifecycle_spool_drain.drained, 1);
+
+    // Tick 4 at t=+28 min (>= 15 min after tick 3) with ONLY auth-rejected dead letters (no pending, no recoverable failed, same version) -> skips periodic retry
+    clock += 16 * 60_000;
+    writeSpoolFile(home, 'mcp-ctrl3333333333333333.json', [
+      { event_id: 'c3', delivery_state: 'dead_letter', last_status: 401, retry_reason: 'authentication_rejected' },
+    ]);
+    const tick4 = await maintain();
+    assert.equal(calls.length, 2, 'periodic controller tick must not hammer API on auth-rejected dead letters alone');
+    assert.equal(tick4.lifecycle_spool_drain, undefined);
+
+    // Tick 5 at t=+34 min (>= 15 min after tick 3) with non-auth recoverable failed event -> drains!
+    clock += 6 * 60_000;
+    writeSpoolFile(home, 'mcp-ctrl3333333333333333.json', [
+      { event_id: 'c4', delivery_state: 'dead_letter', last_status: 503, retry_reason: 'transient_upstream' },
+    ]);
+    const tick5 = await maintain();
+    assert.equal(calls.length, 3, 'controller tick must drain non-auth recoverable failed events once cooldown elapsed');
+    assert.equal(tick5.lifecycle_spool_drain.attempted, true);
+    assert.equal(tick5.lifecycle_spool_drain.drained, 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
