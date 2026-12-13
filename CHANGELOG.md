@@ -2,6 +2,14 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.91
+
+v0.1.91. The MCP pin: v0.1.91 installs MCP `3.9.125` (source `6c5565777d5cd4166ac56de548b2c76c8b0104e5`, packed integrity `sha512-KbkhYXp9L08ZzqnyBOzGgtULDbzaGfQQYalA8aNoKKzID/HjaS9Es2+c+fGSetnb2azNO7+b7RnT6SqLYdTXCA==`) and SDK `3.9.0` (packed integrity `sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==`).
+
+- **MCP 3.9.125, SDK 3.9.0 unchanged.** Repins `@getmarrow/mcp@3.9.125` with 9 s/4 s Antigravity hook budget headroom, PascalCase `CommandLine` extraction with anti-shadowing, non-shell coordination tool normalization, passive Antigravity token capture on `Stop`, and automatic lifecycle spool self-healing.
+- **Antigravity `PreToolUse` 15 s timeout & dead-letter quarantine hint.** Raises Antigravity's `PreToolUse` hook timeout from 5 s to 15 s (matching Cursor gating hooks) so remote checks and permit verification complete without host fail-open timeouts, and surfaces the `--quarantine-dead` hint when exhausted lifecycle spool dead letters are detected.
+- **Automatic lifecycle spool drain.** Automatically drains queued lifecycle spools during `setup`, `update`, `activate`, and controller ticks so recovered installs clear backlogs without manual intervention.
+
 ## v0.1.90
 
 v0.1.90. The MCP pin: v0.1.90 installs MCP `3.9.124` (source `e25cf07145a0b0458fc2b1a0439fbab7196ff0fc`, packed integrity `sha512-3dkEjitOZR0W4R8ZQquJjv/NVCgeraED+GWiZ0dhlYoQsKIAvDG0WSntVEaxCeS06SxwaWbrjgeg1hEVYSwLgA==`) and SDK `3.9.0` (packed integrity `sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==`).

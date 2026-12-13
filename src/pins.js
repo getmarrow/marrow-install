@@ -2,19 +2,19 @@
 // This is the only place they are set: a release changes the MCP version, source SHA and
 // integrity here together (and the SDK pair together), and the tests read them from here.
 //
-// The MCP pin is @getmarrow/mcp 3.9.124, the release commit marrow-mcp e25cf071. The integrity is the
-// sha512 of that release's packed tarball (verified against published @getmarrow/mcp@3.9.124 on npm),
-// and the source SHA is the release commit. The nine files in test/fixtures/mcp-3.9.124 are
+// The MCP pin is @getmarrow/mcp 3.9.125, the release commit marrow-mcp 6c556577. The integrity is the
+// sha512 of that release's packed tarball (verified against published @getmarrow/mcp@3.9.125 on npm),
+// and the source SHA is the release commit. The nine files in test/fixtures/mcp-3.9.125 are
 // dist/ of the same tarball, byte for byte, and MANIFEST.json there records them. The SDK pin is
 // @getmarrow/sdk 3.9.0 (verified against published @getmarrow/sdk@3.9.0 on npm).
 // THE RELEASE CHAIN MUST RE-VERIFY THIS PIN
-// AGAINST THE PUBLISHED @getmarrow/mcp@3.9.124 TARBALL BEFORE THIS INSTALLER IS PUBLISHED, and
+// AGAINST THE PUBLISHED @getmarrow/mcp@3.9.125 TARBALL BEFORE THIS INSTALLER IS PUBLISHED, and
 // change the source SHA and integrity here if the published tarball differs. The same goes for the
 // published @getmarrow/sdk@3.9.0 tarball and SDK_ADAPTER_INTEGRITY.
 module.exports = Object.freeze({
-  MCP_ADAPTER_VERSION: '3.9.124',
-  MCP_ADAPTER_SOURCE_SHA: 'e25cf07145a0b0458fc2b1a0439fbab7196ff0fc',
-  MCP_ADAPTER_INTEGRITY: 'sha512-3dkEjitOZR0W4R8ZQquJjv/NVCgeraED+GWiZ0dhlYoQsKIAvDG0WSntVEaxCeS06SxwaWbrjgeg1hEVYSwLgA==',
+  MCP_ADAPTER_VERSION: '3.9.125',
+  MCP_ADAPTER_SOURCE_SHA: '6c5565777d5cd4166ac56de548b2c76c8b0104e5',
+  MCP_ADAPTER_INTEGRITY: 'sha512-KbkhYXp9L08ZzqnyBOzGgtULDbzaGfQQYalA8aNoKKzID/HjaS9Es2+c+fGSetnb2azNO7+b7RnT6SqLYdTXCA==',
   // The first MCP version that ships the host-approval hook entrypoints
   // (claude-permission-request-hook, cursor-context-hook, gemini-context-hook) and reads Cursor's
   // shell/MCP execution events and Gemini's BeforeAgent prompt. The installer writes the
