@@ -2,6 +2,13 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.92
+
+v0.1.92. The MCP pin: v0.1.92 installs MCP `3.9.127` (source `ad5add8324c9367551e47c688a4c9f7350655bb5`, packed integrity `sha512-HYZ++sFLtwKvrMQmvl+2hjetN9wGXzg8xwo2pVaTVP9Y71Jt/ghkiBvUI7ThyU5uaWJhtemBaNbY/2DTOgE0eA==`) and SDK `3.9.0` (packed integrity `sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==`).
+
+- **MCP 3.9.127, SDK 3.9.0 unchanged.** Repins `@getmarrow/mcp@3.9.127` with automatic email one-tap approval tap detection (`wait_for_approval_ms` polling in `marrow_agent_runtime`), `owner_approval_request.reason` surfacing on `not_sent`, and concurrent Antigravity `Stop`-hook passive token usage capture.
+- **Antigravity `Stop` hook timeout raised `3s -> 6s`.** Gives Antigravity closeout + passive transcript token capture headroom across fresh installs, `setup`, `update`, and home config refreshes.
+
 ## v0.1.91
 
 v0.1.91. The MCP pin: v0.1.91 installs MCP `3.9.126` (source `189319aa4ae5570eab0f3570067b58df3e329802`, packed integrity `sha512-H1jjpdhNasqN/ZYLHtX5nNDJUhr0CAqKWqTdANx609S8+yqbZ+8U9SmubsdlqixfXqUJflBsged+q752DcnUjA==`) and SDK `3.9.0` (packed integrity `sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==`).

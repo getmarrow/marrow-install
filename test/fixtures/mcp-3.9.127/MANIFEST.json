@@ -1,10 +1,10 @@
 {
   "package": "@getmarrow/mcp",
-  "version": "3.9.126",
+  "version": "3.9.127",
   "source": "marrow-mcp",
-  "source_sha": "189319aa4ae5570eab0f3570067b58df3e329802",
-  "integrity": "sha512-H1jjpdhNasqN/ZYLHtX5nNDJUhr0CAqKWqTdANx609S8+yqbZ+8U9SmubsdlqixfXqUJflBsged+q752DcnUjA==",
-  "note": "dist/ files of the 3.9.126 tarball packed from marrow-mcp 189319aa (published @getmarrow/mcp@3.9.126), byte for byte. The release chain re-verifies the pin against the published tarball before the installer is published.",
+  "source_sha": "ad5add8324c9367551e47c688a4c9f7350655bb5",
+  "integrity": "sha512-HYZ++sFLtwKvrMQmvl+2hjetN9wGXzg8xwo2pVaTVP9Y71Jt/ghkiBvUI7ThyU5uaWJhtemBaNbY/2DTOgE0eA==",
+  "note": "dist/ files of the 3.9.127 tarball packed from marrow-mcp ad5add83 (published @getmarrow/mcp@3.9.127), byte for byte. The release chain re-verifies the pin against the published tarball before the installer is published.",
   "files": {
     "own-tool.js": {
       "from": "dist/own-tool.js",
@@ -13,8 +13,8 @@
     },
     "tool-catalog.js": {
       "from": "dist/tool-catalog.js",
-      "sha256": "d69e907664fb3f5584104826f4e8d88e58c25aaec717922eafd77ec955a1ae83",
-      "bytes": 53939
+      "sha256": "9e994e79c273a30048934dfbc0a1251859332f65aa98086bd5840b16c856e918",
+      "bytes": 54208
     },
     "model-usage.js": {
       "from": "dist/model-usage.js",
