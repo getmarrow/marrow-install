@@ -88,7 +88,7 @@ function legacyAntigravityHooksDoc(version = PINS.MCP_ADAPTER_VERSION) {
   };
 }
 
-test('Antigravity fresh install sets PreToolUse timeout to 15s (PostToolUse 5s, Stop 3s) for home and project scopes', async () => {
+test('Antigravity fresh install sets PreToolUse timeout to 15s (PostToolUse 5s, Stop 6s) for home and project scopes', async () => {
   const home = deadRegistryHome(tempDir('marrow-agy-fresh-home-'));
   const project = tempDir('marrow-agy-fresh-proj-');
   try {
@@ -118,7 +118,7 @@ test('Antigravity fresh install sets PreToolUse timeout to 15s (PostToolUse 5s, 
     const homeHooks = JSON.parse(fs.readFileSync(homeHooksPath, 'utf8'));
     assert.equal(homeHooks.marrow.PreToolUse[0].hooks[0].timeout, 15);
     assert.equal(homeHooks.marrow.PostToolUse[0].hooks[0].timeout, 5);
-    assert.equal(homeHooks.marrow.Stop[0].timeout, 3);
+    assert.equal(homeHooks.marrow.Stop[0].timeout, 6);
     assert.equal(
       delocalizeHookCommand(homeHooks.marrow.PreToolUse[0].hooks[0].command),
       `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-pre-action-hook`,
@@ -139,14 +139,14 @@ test('Antigravity fresh install sets PreToolUse timeout to 15s (PostToolUse 5s, 
     const projHooks = JSON.parse(fs.readFileSync(path.join(project, '.agents', 'hooks.json'), 'utf8'));
     assert.equal(projHooks.marrow.PreToolUse[0].hooks[0].timeout, 15);
     assert.equal(projHooks.marrow.PostToolUse[0].hooks[0].timeout, 5);
-    assert.equal(projHooks.marrow.Stop[0].timeout, 3);
+    assert.equal(projHooks.marrow.Stop[0].timeout, 6);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(project, { recursive: true, force: true });
   }
 });
 
-test('Antigravity upgrade from timeout 5s cleanly updates ~/.gemini/config/hooks.json to 15s via setup, update, and home refresh', async () => {
+test('Antigravity upgrade from legacy timeouts (PreToolUse 5s, Stop 3s) cleanly updates ~/.gemini/config/hooks.json to (15s, 6s) via setup, update, and home refresh', async () => {
   const home = deadRegistryHome(tempDir('marrow-agy-upgrade-home-'));
   try {
     fs.mkdirSync(path.join(home, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 });
@@ -161,12 +161,13 @@ test('Antigravity upgrade from timeout 5s cleanly updates ~/.gemini/config/hooks
     assert.equal(preMatrix.configured_locally, false, 'legacy timeout=5 must not count as current configured_locally');
     const preProfile = activationProfile(preDet, buildPlan(preDet, { mode: 'mcp' }), [], 'antigravity');
     assert.equal(preProfile.observed_hooks.includes('pre_action'), false, 'legacy timeout=5 must not count as observed pre_action');
+    assert.equal(preProfile.observed_hooks.includes('turn_closeout'), false, 'legacy Stop timeout=3 must not count as observed turn_closeout');
 
     const upserted = JSON.parse(upsertAntigravityHooks(hooksPath));
     assert.deepEqual(upserted.customOwnerHookGroup, { enabled: true });
     assert.equal(upserted.marrow.PreToolUse[0].hooks[0].timeout, 15);
     assert.equal(upserted.marrow.PostToolUse[0].hooks[0].timeout, 5);
-    assert.equal(upserted.marrow.Stop[0].timeout, 3);
+    assert.equal(upserted.marrow.Stop[0].timeout, 6);
 
     // 2. `update` cleanly updates existing ~/.gemini/config/hooks.json even when MCP version already matches
     fs.writeFileSync(hooksPath, `${JSON.stringify(legacyAntigravityHooksDoc(PINS.MCP_ADAPTER_VERSION), null, 2)}\n`, { mode: 0o600 });
@@ -197,7 +198,7 @@ test('Antigravity upgrade from timeout 5s cleanly updates ~/.gemini/config/hooks
     assert.deepEqual(afterUpdate.customOwnerHookGroup, { enabled: true });
     assert.equal(afterUpdate.marrow.PreToolUse[0].hooks[0].timeout, 15);
     assert.equal(afterUpdate.marrow.PostToolUse[0].hooks[0].timeout, 5);
-    assert.equal(afterUpdate.marrow.Stop[0].timeout, 3);
+    assert.equal(afterUpdate.marrow.Stop[0].timeout, 6);
 
     // 3. `refreshHomeManagedConfigs` (used during cross-project update / post-plugin update) also updates timeout 5 -> 15
     fs.writeFileSync(hooksPath, `${JSON.stringify(legacyAntigravityHooksDoc(PINS.MCP_ADAPTER_VERSION), null, 2)}\n`, { mode: 0o600 });
@@ -214,7 +215,7 @@ test('Antigravity upgrade from timeout 5s cleanly updates ~/.gemini/config/hooks
     const afterRefresh = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
     assert.equal(afterRefresh.marrow.PreToolUse[0].hooks[0].timeout, 15);
     assert.equal(afterRefresh.marrow.PostToolUse[0].hooks[0].timeout, 5);
-    assert.equal(afterRefresh.marrow.Stop[0].timeout, 3);
+    assert.equal(afterRefresh.marrow.Stop[0].timeout, 6);
 
     // 4. `setup` (`install` with yes: true) updates existing timeout 5 -> 15
     fs.writeFileSync(hooksPath, `${JSON.stringify(legacyAntigravityHooksDoc(PINS.MCP_ADAPTER_VERSION), null, 2)}\n`, { mode: 0o600 });
@@ -237,7 +238,7 @@ test('Antigravity upgrade from timeout 5s cleanly updates ~/.gemini/config/hooks
     const afterSetup = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
     assert.equal(afterSetup.marrow.PreToolUse[0].hooks[0].timeout, 15);
     assert.equal(afterSetup.marrow.PostToolUse[0].hooks[0].timeout, 5);
-    assert.equal(afterSetup.marrow.Stop[0].timeout, 3);
+    assert.equal(afterSetup.marrow.Stop[0].timeout, 6);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

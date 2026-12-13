@@ -476,6 +476,9 @@ const CODEX_SESSION_TIMEOUT_SECONDS = 3;
 // Antigravity's PreToolUse gating hook runs remote checks + permit verification; give it 15s
 // (matching Cursor gating hooks) so transient 4s/5s latency spikes don't fail-closed.
 const ANTIGRAVITY_PRE_ACTION_HOOK_TIMEOUT_SECONDS = 15;
+// Antigravity's Stop closeout hook runs session-end and passive native usage capture in parallel;
+// give it 6s so transcript delta capture + upload completes reliably without starving.
+const ANTIGRAVITY_SESSION_END_HOOK_TIMEOUT_SECONDS = 6;
 const GEMINI_HOOK_TIMEOUT_MS = 5000;
 const GEMINI_CLOSEOUT_TIMEOUT_MS = 3000;
 const NATIVE_EXPECTED_HOOKS = ['prompt', 'pre_action', 'action_result', 'session_end'];
@@ -2773,7 +2776,7 @@ function antigravityNativeHookFingerprint(settings) {
     configured: {
       pre_action: exactAntigravityGroupedHookConfigured(marrow, 'PreToolUse', ANTIGRAVITY_PRE_ACTION_HOOK_COMMAND, '*', ANTIGRAVITY_PRE_ACTION_HOOK_TIMEOUT_SECONDS),
       action_result: exactAntigravityGroupedHookConfigured(marrow, 'PostToolUse', ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS),
-      turn_closeout: exactAntigravityFlatHookConfigured(marrow, 'Stop', ANTIGRAVITY_SESSION_END_HOOK_COMMAND, CODEX_SESSION_TIMEOUT_SECONDS),
+      turn_closeout: exactAntigravityFlatHookConfigured(marrow, 'Stop', ANTIGRAVITY_SESSION_END_HOOK_COMMAND, ANTIGRAVITY_SESSION_END_HOOK_TIMEOUT_SECONDS),
     },
   })).digest('hex');
 }
@@ -2798,7 +2801,7 @@ function upsertAntigravityHooks(hooksPath) {
       },
     ],
     Stop: [
-      { type: 'command', command: ANTIGRAVITY_SESSION_END_HOOK_COMMAND, timeout: CODEX_SESSION_TIMEOUT_SECONDS },
+      { type: 'command', command: ANTIGRAVITY_SESSION_END_HOOK_COMMAND, timeout: ANTIGRAVITY_SESSION_END_HOOK_TIMEOUT_SECONDS },
     ],
   };
   return JSON.stringify(settings, null, 2) + '\n';
@@ -3131,7 +3134,7 @@ function activationProfile(detection, plan, changes, client) {
       marrowSpec, 'PostToolUse', targetCommand(ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND), '*', CODEX_HOOK_TIMEOUT_SECONDS,
     )) observedHooks.push('action_result');
     if (exactAntigravityFlatHookConfigured(
-      marrowSpec, 'Stop', targetCommand(ANTIGRAVITY_SESSION_END_HOOK_COMMAND), CODEX_SESSION_TIMEOUT_SECONDS,
+      marrowSpec, 'Stop', targetCommand(ANTIGRAVITY_SESSION_END_HOOK_COMMAND), ANTIGRAVITY_SESSION_END_HOOK_TIMEOUT_SECONDS,
     )) observedHooks.push('turn_closeout');
   } else if (client === 'grok') {
     if (exactGrokHookConfigured(
@@ -4138,7 +4141,7 @@ function defaultHarnessInstallMatrix(detection = detectEnvironment(process.cwd()
         antigravitySettings.marrow, 'PostToolUse', ANTIGRAVITY_ACTION_RESULT_HOOK_COMMAND, '*', CODEX_HOOK_TIMEOUT_SECONDS,
       )
       && exactAntigravityFlatHookConfigured(
-        antigravitySettings.marrow, 'Stop', ANTIGRAVITY_SESSION_END_HOOK_COMMAND, CODEX_SESSION_TIMEOUT_SECONDS,
+        antigravitySettings.marrow, 'Stop', ANTIGRAVITY_SESSION_END_HOOK_COMMAND, ANTIGRAVITY_SESSION_END_HOOK_TIMEOUT_SECONDS,
       )));
     const grokSettings = entry.client === 'grok' ? safeJsonObject(detection.paths.grokHooks) : null;
     const grokConfigured = !grokSkipped && Boolean(grokSettings

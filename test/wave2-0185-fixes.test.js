@@ -254,7 +254,7 @@ test('Antigravity CLI is detected cleanly without falsely triggering Gemini CLI 
     assert.equal(delocalizeHookCommand(hooksParsed.marrow.PostToolUse[0].hooks[0].command), `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-hook`);
     assert.equal(hooksParsed.marrow.PostToolUse[0].hooks[0].timeout, 5);
     assert.equal(delocalizeHookCommand(hooksParsed.marrow.Stop[0].command), `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-session-hook`);
-    assert.equal(hooksParsed.marrow.Stop[0].timeout, 3);
+    assert.equal(hooksParsed.marrow.Stop[0].timeout, 6);
 
     // Registry and activation profile recognize Antigravity CLI
     assert.ok(HARNESS_CAPABILITY_REGISTRY.some((entry) => entry.client === 'antigravity'));
