@@ -4,9 +4,9 @@ Release notes for `@getmarrow/install`, newest first. The README describes only 
 
 ## v0.1.91
 
-v0.1.91. The MCP pin: v0.1.91 installs MCP `3.9.125` (source `e7b587e57f5c615a86f7d00f35c01c1f0ba393cb`, packed integrity `sha512-Nl1igdMmjeAOpuAQE6nXcmpt/oQb2ANfkK+i8Pl+31LPSCyMWtiUs4v97K0fTIxoT/8XyRSWtC68cHwmvnwgPA==`) and SDK `3.9.0` (packed integrity `sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==`).
+v0.1.91. The MCP pin: v0.1.91 installs MCP `3.9.126` (source `189319aa4ae5570eab0f3570067b58df3e329802`, packed integrity `sha512-H1jjpdhNasqN/ZYLHtX5nNDJUhr0CAqKWqTdANx609S8+yqbZ+8U9SmubsdlqixfXqUJflBsged+q752DcnUjA==`) and SDK `3.9.0` (packed integrity `sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==`).
 
-- **MCP 3.9.125, SDK 3.9.0 unchanged.** Repins `@getmarrow/mcp@3.9.125` with 9 s/4 s Antigravity hook budget headroom, PascalCase `CommandLine` extraction with anti-shadowing, non-shell coordination tool normalization, passive Antigravity token capture on `Stop`, and automatic lifecycle spool self-healing.
+- **MCP 3.9.126, SDK 3.9.0 unchanged.** Repins `@getmarrow/mcp@3.9.126` with 9 s/4 s Antigravity hook budget headroom, PascalCase `CommandLine` extraction with anti-shadowing, non-shell coordination tool normalization, passive Antigravity token capture on `Stop`, and automatic lifecycle spool self-healing.
 - **Antigravity `PreToolUse` 15 s timeout & dead-letter quarantine hint.** Raises Antigravity's `PreToolUse` hook timeout from 5 s to 15 s (matching Cursor gating hooks) so remote checks and permit verification complete without host fail-open timeouts, and surfaces the `--quarantine-dead` hint when exhausted lifecycle spool dead letters are detected.
 - **Automatic lifecycle spool drain.** Automatically drains queued lifecycle spools during `setup`, `update`, `activate`, and controller ticks so recovered installs clear backlogs without manual intervention.
 
