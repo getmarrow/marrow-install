@@ -2,6 +2,12 @@
 
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
+## v0.1.93
+
+v0.1.93. The MCP pin: v0.1.93 installs MCP `3.9.129` (source `67ef3c2ddfaa3b5910986c86bd2dae85360559c5`, packed integrity `sha512-RjVTJZF3S7sC1EqjST5WVU93nJfOWH/V6NufCVQB1zOTiCu3jgV+KhnPrAXVAIF7hN3DcDnY90cO+pHMsdxsLg==`) and SDK `3.9.0` (packed integrity `sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==`).
+
+- **MCP 3.9.129, SDK 3.9.0 unchanged.** Repins `@getmarrow/mcp@3.9.129` with reliable native passive token usage capture across Antigravity, Claude Code, and Codex, local `passive_usage_capture` observability in `marrow_agent_status`, home-path normalization to prevent `action_text_hidden`, snappier `wait_for_approval_ms` defaults (`15000` ms), and faster `PostToolUse`/`Stop` hooks.
+
 ## v0.1.92
 
 v0.1.92. The MCP pin: v0.1.92 installs MCP `3.9.127` (source `ad5add8324c9367551e47c688a4c9f7350655bb5`, packed integrity `sha512-HYZ++sFLtwKvrMQmvl+2hjetN9wGXzg8xwo2pVaTVP9Y71Jt/ghkiBvUI7ThyU5uaWJhtemBaNbY/2DTOgE0eA==`) and SDK `3.9.0` (packed integrity `sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==`).
