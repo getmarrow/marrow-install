@@ -2817,7 +2817,10 @@ function withoutMarrowAntigravityHooks(settings) {
   let keptInMarrow = 0;
   const nextMarrow = {};
   for (const [key, value] of Object.entries(marrow)) {
-    if ((key === 'PreToolUse' || key === 'PostToolUse') && Array.isArray(value)) {
+    // Antigravity hooks.json supports PreToolUse, PostToolUse, and Stop (PostToolUse fires on both
+    // success and failure). PostToolUseFailure is never written on install, but uninstall still
+    // defensively removes any manually added Marrow PostToolUseFailure handler.
+    if ((key === 'PreToolUse' || key === 'PostToolUse' || key === 'PostToolUseFailure') && Array.isArray(value)) {
       const retained = [];
       for (const group of value) {
         if (!group || typeof group !== 'object' || Array.isArray(group) || !Array.isArray(group.hooks)) {
@@ -3244,6 +3247,8 @@ function activationProfile(detection, plan, changes, client) {
     ? 'Move or remove the conflicting owner-managed Cline hook file after owner review, then run npx @getmarrow/install --repair. Marrow will never overwrite or compose it.'
     : client === 'gemini' && geminiHooksExplicitlyDisabled(geminiSettings)
     ? 'Hooks are explicitly disabled. After owner review, run /hooks enable-all, open /hooks panel, review and approve the project hook fingerprints, then restart Gemini CLI.'
+    : client === 'antigravity' && antigravityHooksExplicitlyDisabled(antigravitySettings)
+    ? 'Hooks are explicitly disabled (marrow.enabled is false in hooks.json). After owner review, set marrow.enabled to true or remove "enabled": false, then restart Antigravity CLI.'
     : client === 'grok'
     ? `Run npx -y --package=@getmarrow/mcp@${mcpTargetVersion} marrow-mcp setup, restart Grok, then inspect /hooks and confirm the global hooks are enabled.`
     : 'npx @getmarrow/install --repair';
@@ -3283,6 +3288,13 @@ function activationProfile(detection, plan, changes, client) {
       mcp_tools: 'on_demand',
       session_end_delivery_claimed: false,
       deterministic_closeout: 'AfterAgent',
+    } : {}),
+    ...(client === 'antigravity' && !windowsSkip ? {
+      hooks_enabled: !antigravityHooksExplicitlyDisabled(antigravitySettings),
+      explicit_disable_preserved: antigravityHooksExplicitlyDisabled(antigravitySettings),
+      restart_required: true,
+      mcp_tools: 'on_demand',
+      deterministic_closeout: 'Stop',
     } : {}),
     ...(grokSkipped ? {
       grok_native_windows: 'not_governed',
@@ -8623,6 +8635,7 @@ module.exports = {
   exactExecutableFile,
   clineHookContract,
   upsertAntigravityHooks,
+  withoutMarrowAntigravityHooks,
   confirmUserWide, findUp,
   buildPlan,
   applyPlan,

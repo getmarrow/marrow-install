@@ -23,9 +23,11 @@ const {
   printReport,
   refreshHomeManagedConfigs,
   spoolBacklogWarning,
+  uninstall,
   upsertAntigravityHooks,
+  withoutMarrowAntigravityHooks,
 } = require('../src/installer');
-const { createControllerMaintenanceHandler } = require('../src/governed-runner');
+const { agentHostAncestor, createControllerMaintenanceHandler } = require('../src/governed-runner');
 const { delocalizeHookCommand, verifyMcpRuntime } = require('../src/mcp-runtime');
 const { fakePackageInstall, fakeRuntime } = require('./support/fake-runtime');
 
@@ -684,4 +686,191 @@ test('controller maintenance tick runs rate-limited bounded drain-spool and bypa
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('Antigravity hooks.json install writes only supported events (PreToolUse, PostToolUse, Stop) and never PostToolUseFailure', async () => {
+  const home = deadRegistryHome(tempDir('marrow-agy-schema-home-'));
+  const project = tempDir('marrow-agy-schema-proj-');
+  try {
+    fs.mkdirSync(path.join(home, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(home, '.gemini', 'config'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(home, '.gemini', 'config', 'mcp_config.json'), '{}\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(project, 'package.json'), '{}\n');
+
+    await install({
+      cwd: home,
+      home,
+      mode: 'mcp',
+      yes: true,
+      dryRun: false,
+      selfTest: false,
+      loopGuardSelfTest: false,
+      controller: false,
+      apiKey: '',
+      baseUrl: DEFAULT_URL,
+      agentId: 'agy-schema',
+      mcpLocalRuntime: false,
+      processCommands: [],
+      mcpConfigPaths: [],
+    });
+
+    const homeHooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
+    const homeHooks = JSON.parse(fs.readFileSync(homeHooksPath, 'utf8'));
+    assert.deepEqual(Object.keys(homeHooks.marrow).sort(), ['PostToolUse', 'PreToolUse', 'Stop']);
+    assert.equal(Object.hasOwn(homeHooks.marrow, 'PostToolUseFailure'), false);
+
+    // Project scope (.agents/hooks.json) also writes only supported Antigravity events
+    const projDet = detectEnvironment(project, { HOME: home, PATH: process.env.PATH });
+    const projPlan = buildPlan(projDet, { mode: 'mcp', agentId: 'agy-schema' });
+    applyPlan(projPlan, { yes: true, dryRun: false, doctor: false });
+    const projHooks = JSON.parse(fs.readFileSync(path.join(project, '.agents', 'hooks.json'), 'utf8'));
+    assert.deepEqual(Object.keys(projHooks.marrow).sort(), ['PostToolUse', 'PreToolUse', 'Stop']);
+    assert.equal(Object.hasOwn(projHooks.marrow, 'PostToolUseFailure'), false);
+
+    // Direct upsertAntigravityHooks writes only PreToolUse, PostToolUse, Stop
+    const freshPath = path.join(home, '.gemini', 'config', 'fresh-hooks.json');
+    const upserted = JSON.parse(upsertAntigravityHooks(freshPath));
+    assert.deepEqual(Object.keys(upserted.marrow).sort(), ['PostToolUse', 'PreToolUse', 'Stop']);
+    assert.equal(Object.hasOwn(upserted.marrow, 'PostToolUseFailure'), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity activationProfile reports structured metadata and explicit-disable exact_fix without --repair loop', () => {
+  const home = deadRegistryHome(tempDir('marrow-agy-disable-home-'));
+  try {
+    fs.mkdirSync(path.join(home, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(home, '.gemini', 'config'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(home, '.gemini', 'config', 'mcp_config.json'), '{}\n', { mode: 0o600 });
+    const hooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
+
+    // Enabled hooks -> complete profile with Antigravity structured metadata
+    fs.writeFileSync(hooksPath, upsertAntigravityHooks(hooksPath), { mode: 0o600 });
+    const enabledDet = detectEnvironment(home, { HOME: home, PATH: process.env.PATH });
+    const enabledProfile = activationProfile(enabledDet, buildPlan(enabledDet, { mode: 'mcp' }), [], 'antigravity');
+    assert.equal(enabledProfile.complete, true);
+    assert.equal(enabledProfile.hooks_enabled, true);
+    assert.equal(enabledProfile.explicit_disable_preserved, false);
+    assert.equal(enabledProfile.restart_required, true);
+    assert.equal(enabledProfile.mcp_tools, 'on_demand');
+    assert.equal(enabledProfile.deterministic_closeout, 'Stop');
+    assert.match(enabledProfile.exact_fix, /Restart Antigravity CLI/);
+
+    // Explicitly disabled (marrow.enabled === false) -> exact_fix explains how to re-enable, never loops --repair
+    const disabledDoc = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+    disabledDoc.marrow.enabled = false;
+    fs.writeFileSync(hooksPath, `${JSON.stringify(disabledDoc, null, 2)}\n`, { mode: 0o600 });
+
+    // Re-upserting preserves explicit disablement
+    const reupserted = JSON.parse(upsertAntigravityHooks(hooksPath));
+    assert.equal(reupserted.marrow.enabled, false);
+
+    const disabledDet = detectEnvironment(home, { HOME: home, PATH: process.env.PATH });
+    const disabledMatrix = defaultHarnessInstallMatrix(disabledDet).find((entry) => entry.client === 'antigravity');
+    assert.equal(disabledMatrix.configured_locally, false);
+    const disabledProfile = activationProfile(disabledDet, buildPlan(disabledDet, { mode: 'mcp' }), [], 'antigravity');
+    assert.equal(disabledProfile.complete, false);
+    assert.equal(disabledProfile.hooks_enabled, false);
+    assert.equal(disabledProfile.explicit_disable_preserved, true);
+    assert.equal(disabledProfile.restart_required, true);
+    assert.equal(disabledProfile.mcp_tools, 'on_demand');
+    assert.equal(disabledProfile.deterministic_closeout, 'Stop');
+    assert.match(disabledProfile.exact_fix, /Hooks are explicitly disabled.*marrow\.enabled.*restart Antigravity CLI/i);
+    assert.doesNotMatch(disabledProfile.exact_fix, /--repair/);
+
+    // Windows-skipped governed_wrapper fallback must not emit native Antigravity profile fields
+    const winSkippedDet = { ...disabledDet, windowsHooksSkipped: true };
+    const winSkippedProfile = activationProfile(winSkippedDet, buildPlan(winSkippedDet, { mode: 'mcp' }), [], 'antigravity');
+    assert.equal(winSkippedProfile.capability_level, 'governed_wrapper');
+    assert.equal(winSkippedProfile.hooks_enabled, undefined);
+    assert.equal(winSkippedProfile.deterministic_closeout, undefined);
+    assert.equal(winSkippedProfile.exact_fix, 'npx @getmarrow/install run -- antigravity');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('withoutMarrowAntigravityHooks and uninstall defensively clean manually added Marrow PostToolUseFailure handlers while preserving owner handlers', async () => {
+  const home = deadRegistryHome(tempDir('marrow-agy-uninstall-ptuf-'));
+  try {
+    fs.mkdirSync(path.join(home, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(home, '.gemini', 'config'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(home, '.gemini', 'config', 'mcp_config.json'), '{}\n', { mode: 0o600 });
+    const hooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
+
+    // Direct unit check: Marrow PostToolUseFailure handler removed, owner handler inside PostToolUseFailure preserved
+    const mixed = {
+      ownerGroup: { enabled: true },
+      marrow: {
+        PreToolUse: [
+          { matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-pre-action-hook`, timeout: 15 }] },
+        ],
+        PostToolUse: [
+          { matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-hook`, timeout: 5 }] },
+        ],
+        PostToolUseFailure: [
+          {
+            matcher: '*',
+            hooks: [
+              { type: 'command', command: `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-hook`, timeout: 5 },
+              { type: 'command', command: './scripts/owner-failure-logger.sh', timeout: 10 },
+            ],
+          },
+        ],
+        Stop: [
+          { type: 'command', command: `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-session-hook`, timeout: 6 },
+        ],
+      },
+    };
+    const cleaned = withoutMarrowAntigravityHooks(mixed);
+    assert.equal(cleaned.removed, 4);
+    assert.deepEqual(cleaned.settings.ownerGroup, { enabled: true });
+    assert.equal(cleaned.settings.marrow.PreToolUse, undefined);
+    assert.equal(cleaned.settings.marrow.PostToolUse, undefined);
+    assert.equal(cleaned.settings.marrow.Stop, undefined);
+    assert.deepEqual(cleaned.settings.marrow.PostToolUseFailure, [
+      { matcher: '*', hooks: [{ type: 'command', command: './scripts/owner-failure-logger.sh', timeout: 10 }] },
+    ]);
+
+    // End-to-end uninstall: file with ONLY Marrow handlers (including manually added PostToolUseFailure) is removed cleanly
+    const marrowOnly = {
+      marrow: {
+        PreToolUse: [
+          { matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-pre-action-hook`, timeout: 15 }] },
+        ],
+        PostToolUse: [
+          { matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-hook`, timeout: 5 }] },
+        ],
+        PostToolUseFailure: [
+          { matcher: '*', hooks: [{ type: 'command', command: `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-hook`, timeout: 5 }] },
+        ],
+        Stop: [
+          { type: 'command', command: `npx -y --package=@getmarrow/mcp@${PINS.MCP_ADAPTER_VERSION} marrow-mcp antigravity-session-hook`, timeout: 6 },
+        ],
+      },
+    };
+    fs.writeFileSync(hooksPath, `${JSON.stringify(marrowOnly, null, 2)}\n`, { mode: 0o600 });
+    await uninstall({ cwd: home, home, yes: true, controller: false });
+    assert.equal(fs.existsSync(hooksPath), false, 'uninstall must remove hooks.json once all Marrow handlers including manual PostToolUseFailure are stripped');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('governed-runner agentHostAncestor detects Antigravity CLI (agy / agy.exe)', () => {
+  const posixTable = {
+    400: { ppid: 300, args: ['/bin/bash', '-c', 'npm test'] },
+    300: { ppid: 1, args: ['/home/user/.local/bin/agy', '--mode', 'auto'] },
+  };
+  assert.equal(agentHostAncestor((pid) => posixTable[pid] || null, 400), true);
+
+  const exeTable = {
+    500: { ppid: 450, args: ['cmd.exe', '/c', 'npm test'] },
+    450: { ppid: 1, args: ['agy.exe', '--mode', 'auto'] },
+  };
+  assert.equal(agentHostAncestor((pid) => exeTable[pid] || null, 500), true);
+
+  assert.equal(agentHostAncestor((pid) => ({ 600: { ppid: 1, args: ['/bin/bash'] } })[pid] || null, 600), false);
 });

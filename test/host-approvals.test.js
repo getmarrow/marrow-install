@@ -1506,6 +1506,8 @@ test('runner: who is at the terminal (agent hosts, CI, both streams), and option
   // An agent process above the runner (process ancestry).
   const table = { 300: { ppid: 200, args: ['/bin/bash'] }, 200: { ppid: 100, args: ['node', '/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js'] } };
   assert.equal(runner.agentHostAncestor((pid) => table[pid] || null, 300), true);
+  const agyTable = { 300: { ppid: 200, args: ['/bin/bash'] }, 200: { ppid: 100, args: ['/home/user/.local/bin/agy'] } };
+  assert.equal(runner.agentHostAncestor((pid) => agyTable[pid] || null, 300), true);
   assert.equal(runner.agentHostAncestor((pid) => ({ 300: { ppid: 1, args: ['/bin/bash'] } })[pid] || null, 300), false);
   assert.equal(runner.agentHostDetected({}, () => null), false);
   assert.equal(runner.agentHostDetected({ CLAUDECODE: '0' }, () => null), false);

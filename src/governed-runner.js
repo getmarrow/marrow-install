@@ -1818,7 +1818,7 @@ const AGENT_HOST_ENV = Object.freeze([
   'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_MANAGED_BY_NPM', 'CODEX_THREAD_ID',
   'CURSOR_AGENT', 'OPENCODE',
 ]);
-const AGENT_HOST_PROGRAM_RE = /^(?:claude|codex|gemini|cursor-agent|opencode|aider|goose)(?:\.exe|\.js|\.mjs|\.cjs)?$/i;
+const AGENT_HOST_PROGRAM_RE = /^(?:claude|codex|gemini|agy|cursor-agent|opencode|aider|goose)(?:\.exe|\.js|\.mjs|\.cjs)?$/i;
 const AGENT_HOST_PATH_RE = /(?:^|[\\/])(?:@anthropic-ai[\\/]claude-code|@openai[\\/]codex|@google[\\/]gemini-cli)(?:[\\/]|$)/i;
 
 function linuxProcessArgs(pid) {
