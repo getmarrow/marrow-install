@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.95
+
+- Fix Antigravity CLI activation-profile explicit-disable guidance (`marrow.enabled: false` no longer loops `--repair`), add structured Antigravity profile metadata (`hooks_enabled`, `explicit_disable_preserved`, `restart_required`, `mcp_tools`, `deterministic_closeout`), detect `agy` in governed-runner agent-host ancestry, and defensively clean any manually added Marrow `PostToolUseFailure` handler on uninstall while continuing to write strictly supported Antigravity events (`PreToolUse`, `PostToolUse`, `Stop`).
+- Repin `@getmarrow/mcp` to `3.9.132` (`e45247c5`, Cloudflare 403 hash-only fallback with `cf-ray` visibility, `PostToolUse` outcome closure for allowed/warned `PreToolUse` decisions with Antigravity proof-pack handoff and non-zero exit-code failure detection, passive token usage resilience across >64 KB transcript lines, `Stop`/`PostToolUse` exit hygiene and 2.5 s session-end timeout, hardened read-only `git` & `ps` guards, truthful `host_capability` alignment, coherent `risk_gate` after owner approval wait, lazy `@getmarrow/sdk@3.9.0`, and Adaptive Production Risk Tiers guidance).
+
 ## v0.1.94
 
 - Repin `@getmarrow/mcp` to `3.9.131` (`2ffc66c9`, verified Antigravity `run_command` command-text forwarding with `PostToolUse` hash parity, `marrow_agent_runtime` `target` & Adaptive Risk proof forwarding, structured `owner_approval_request.check_call`, and CI flake hardening).
