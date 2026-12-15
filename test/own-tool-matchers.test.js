@@ -88,7 +88,7 @@ function codexSelects(matcher, tool) {
   return new RegExp(matcher).test(tool);
 }
 // The Codex matcher is `*`, so the hook alone decides what is skipped. That decision is the real
-// @getmarrow/mcp 3.9.129 one (marrow-mcp 67ef3c2d): test/fixtures/mcp-3.9.129/ holds dist/ of the pinned
+// @getmarrow/mcp 3.9.131 one (marrow-mcp 2ffc66c9): test/fixtures/mcp-3.9.131/ holds dist/ of the pinned
 // package, byte for byte (the checksum test below pins it), not a copy of its rules written here. A label
 // is skipped only when it is exactly `mcp__marrow__<own>` AND the host's own Codex configuration proves the
 // `marrow` server is the official one. PROVEN is a temporary CODEX_HOME whose config.toml is the README
@@ -218,13 +218,13 @@ function probes(key) {
 }
 
 // sha256 of each vendored file, written here as well as in MANIFEST.json so that editing one of
-// the two is caught. They are dist/ of @getmarrow/mcp 3.9.129 (marrow-mcp 67ef3c2d), and the 3.9.102
+// the two is caught. They are dist/ of @getmarrow/mcp 3.9.131 (marrow-mcp 2ffc66c9), and the 3.9.102
 // baseline (3a2bf85e) the published 0.1.70 pinned.
 const VENDORED_MCP = {
-  sourceSha: '67ef3c2ddfaa3b5910986c86bd2dae85360559c5',
+  sourceSha: '2ffc66c93a5c2bf4cba08c2f981eaace6ac03520',
   files: {
     'own-tool.js': '1a7bd8375bcd62f22f01591faf406706dbaf8c56bb3d7f4ed5434cffd5773202',
-    'tool-catalog.js': '27d3b554d131cb341b528c004fc5d8bd53c52b2a42c4941d9aef1d585ccb5893',
+    'tool-catalog.js': '8f7a83053667fda49afa88f55489887ad27e6abef5793c762d1078cc57d645fd',
     'model-usage.js': '0a137816c97316e32056b8c8de54a720f9062dda6b88ddfd3ef99571497f0764',
     'redact.js': '90d90fff71b383d92d9880b081e57296e7a1d9ed62ada78d9e4773a5e2389105',
     'own-server-identity.js': 'cd7b10735f079ed714dca4b29161d50764fbceaf87057f8af3a43c87099ace8d',
@@ -258,15 +258,15 @@ function checkVendored(directory, vendored, version) {
   return manifest;
 }
 
-test('the vendored MCP 3.9.129 files are byte for byte the pinned @getmarrow/mcp, and the real hook lists the registered names', () => {
-  const manifest = checkVendored(MCP_FIXTURES, VENDORED_MCP, '3.9.129');
+test('the vendored MCP 3.9.131 files are byte for byte the pinned @getmarrow/mcp, and the real hook lists the registered names', () => {
+  const manifest = checkVendored(MCP_FIXTURES, VENDORED_MCP, '3.9.131');
   assert.equal(manifest.source_sha, PINS.MCP_ADAPTER_SOURCE_SHA, 'the vendored files are for the pinned MCP source');
   assert.equal(manifest.version, PINS.MCP_ADAPTER_VERSION);
   assert.equal(manifest.integrity, PINS.MCP_ADAPTER_INTEGRITY);
-  // The pin itself: 3.9.129 from marrow-mcp 67ef3c2d. A pin left at 3.9.102 (or moved without the
+  // The pin itself: 3.9.131 from marrow-mcp 2ffc66c9. A pin left at 3.9.102 (or moved without the
   // vendored files) fails here and in the manifest checks above.
-  assert.equal(PINS.MCP_ADAPTER_VERSION, '3.9.129');
-  assert.equal(PINS.MCP_ADAPTER_SOURCE_SHA, '67ef3c2ddfaa3b5910986c86bd2dae85360559c5');
+  assert.equal(PINS.MCP_ADAPTER_VERSION, '3.9.131');
+  assert.equal(PINS.MCP_ADAPTER_SOURCE_SHA, '2ffc66c93a5c2bf4cba08c2f981eaace6ac03520');
   assert.match(PINS.MCP_ADAPTER_INTEGRITY, /^sha512-[A-Za-z0-9+/]{86}==$/);
   assert.notEqual(PINS.MCP_ADAPTER_INTEGRITY, 'sha512-hTs4jTJmySLk8hHgsGIZksMo9+eO5kjQmU1EJyDX8Qqm9Z+V+yDkauop19roasVvOAFsK3dJjqLoIh7gRhoXJQ==', 'not the 3.9.102 integrity');
   // The registered names the real module derives from its own catalog are the installer's 58.

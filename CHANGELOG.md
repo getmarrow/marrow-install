@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.94
+
+- Repin `@getmarrow/mcp` to `3.9.131` (`2ffc66c9`, verified Antigravity `run_command` command-text forwarding with `PostToolUse` hash parity, `marrow_agent_runtime` `target` & Adaptive Risk proof forwarding, structured `owner_approval_request.check_call`, and CI flake hardening).
+
 Release notes for `@getmarrow/install`, newest first. The README describes only the current version.
 
 ## v0.1.93
