@@ -2,7 +2,7 @@
 
 ## v0.1.96
 
-- Repin `@getmarrow/mcp` to `3.9.133` (`7af983f8`, passive `model_usage` ROI proof with `workflow_id`, honest first-party billing/dimension defaults and Claude `cache_ttl`, truthful `pending-decisions` handling of `202 observed_unverified` and `committed: false`, `hook-label-shapes` commit-shape parity for `cd`/`git -C`/`--`, and fail-closed `degraded_gate_no_authority` enforcement).
+- Repin `@getmarrow/mcp` to `3.9.133` (`c814349b`, passive `model_usage` ROI proof with `workflow_id`, honest first-party billing/dimension defaults and Claude `cache_ttl`, truthful `pending-decisions` handling of `202 observed_unverified` and `committed: false`, `hook-label-shapes` commit-shape parity for `cd`/`git -C`/`--`, and fail-closed `degraded_gate_no_authority` enforcement).
 
 ## v0.1.95
 

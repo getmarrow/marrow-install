@@ -8,7 +8,7 @@ const test = require('node:test');
 const PINS = require('../src/pins');
 const installer = require('../src/installer');
 
-// The MCP pin is @getmarrow/mcp 3.9.133, packed from marrow-mcp 7af983f8 (src/pins.js says how its
+// The MCP pin is @getmarrow/mcp 3.9.133, packed from marrow-mcp c814349b (src/pins.js says how its
 // integrity was computed, and that the release chain must re-verify it against the published
 // tarball before this installer is published). The vendored dist/ the tests decide with is that
 // build's, and every command and MCP entry the installer writes names that version.
@@ -16,8 +16,8 @@ const installer = require('../src/installer');
 const MCP_FIXTURES = path.join(__dirname, 'fixtures', 'mcp-3.9.133');
 const EXPECTED = {
   version: '3.9.133',
-  sourceSha: '7af983f89b586cf1aedcef9fe1a87eeb10fcbc80',
-  integrity: 'sha512-IAFk9+dG5a7IOCX/JpnTBz9lII+87ZdRAgk8Q9g53N4FMeKlOVUDnoSBFnlKEzk2Cu/StNw9rVB5E3Mma8SzUg==',
+  sourceSha: 'c814349bbcf1b2af4f5d965fdd8745214f5eee8d',
+  integrity: 'sha512-yr9N8atTS2Ygq/5lyiXdmrOS8qhCDVJWXEX2khG7nJtRxWFJ/Lv9WMNs9v7bTRiupb6a63804ybQ5xen5DEhnA==',
 };
 // The SDK the pinned MCP depends on exactly (its packed tarball). Written out here as well as in src/pins.js, like the MCP
 // values above, so that editing one of the two is caught: every other test reads this value back from the pins.
@@ -27,7 +27,7 @@ const EXPECTED_SDK = {
 };
 const PUBLISHED_0170_INTEGRITY = 'sha512-hTs4jTJmySLk8hHgsGIZksMo9+eO5kjQmU1EJyDX8Qqm9Z+V+yDkauop19roasVvOAFsK3dJjqLoIh7gRhoXJQ==';
 
-test('src/pins.js pins @getmarrow/mcp 3.9.133 from marrow-mcp 7af983f8, not the 3.9.102 of the published 0.1.70', () => {
+test('src/pins.js pins @getmarrow/mcp 3.9.133 from marrow-mcp c814349b, not the 3.9.102 of the published 0.1.70', () => {
   assert.equal(PINS.MCP_ADAPTER_VERSION, EXPECTED.version);
   assert.equal(PINS.MCP_ADAPTER_SOURCE_SHA, EXPECTED.sourceSha);
   assert.equal(PINS.MCP_ADAPTER_INTEGRITY, EXPECTED.integrity);

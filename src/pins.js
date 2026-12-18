@@ -2,7 +2,7 @@
 // This is the only place they are set: a release changes the MCP version, source SHA and
 // integrity here together (and the SDK pair together), and the tests read them from here.
 //
-// The MCP pin is @getmarrow/mcp 3.9.133, the release commit marrow-mcp 7af983f8. The integrity is the
+// The MCP pin is @getmarrow/mcp 3.9.133, the release commit marrow-mcp c814349b. The integrity is the
 // sha512 of that release's packed tarball (verified against published @getmarrow/mcp@3.9.133 on npm),
 // and the source SHA is the release commit. The nine files in test/fixtures/mcp-3.9.133 are
 // dist/ of the same tarball, byte for byte, and MANIFEST.json there records them. The SDK pin is
@@ -13,8 +13,8 @@
 // published @getmarrow/sdk@3.9.0 tarball and SDK_ADAPTER_INTEGRITY.
 module.exports = Object.freeze({
   MCP_ADAPTER_VERSION: '3.9.133',
-  MCP_ADAPTER_SOURCE_SHA: '7af983f89b586cf1aedcef9fe1a87eeb10fcbc80',
-  MCP_ADAPTER_INTEGRITY: 'sha512-IAFk9+dG5a7IOCX/JpnTBz9lII+87ZdRAgk8Q9g53N4FMeKlOVUDnoSBFnlKEzk2Cu/StNw9rVB5E3Mma8SzUg==',
+  MCP_ADAPTER_SOURCE_SHA: 'c814349bbcf1b2af4f5d965fdd8745214f5eee8d',
+  MCP_ADAPTER_INTEGRITY: 'sha512-yr9N8atTS2Ygq/5lyiXdmrOS8qhCDVJWXEX2khG7nJtRxWFJ/Lv9WMNs9v7bTRiupb6a63804ybQ5xen5DEhnA==',
   // The first MCP version that ships the host-approval hook entrypoints
   // (claude-permission-request-hook, cursor-context-hook, gemini-context-hook) and reads Cursor's
   // shell/MCP execution events and Gemini's BeforeAgent prompt. The installer writes the
