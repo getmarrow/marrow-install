@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.96
+
+- Repin `@getmarrow/mcp` to `3.9.133` (`7af983f8`, passive `model_usage` ROI proof with `workflow_id`, honest first-party billing/dimension defaults and Claude `cache_ttl`, truthful `pending-decisions` handling of `202 observed_unverified` and `committed: false`, `hook-label-shapes` commit-shape parity for `cd`/`git -C`/`--`, and fail-closed `degraded_gate_no_authority` enforcement).
+
 ## v0.1.95
 
 - Fix Antigravity CLI activation-profile explicit-disable guidance (`marrow.enabled: false` no longer loops `--repair`), add structured Antigravity profile metadata (`hooks_enabled`, `explicit_disable_preserved`, `restart_required`, `mcp_tools`, `deterministic_closeout`), detect `agy` in governed-runner agent-host ancestry, and defensively clean any manually added Marrow `PostToolUseFailure` handler on uninstall while continuing to write strictly supported Antigravity events (`PreToolUse`, `PostToolUse`, `Stop`).
