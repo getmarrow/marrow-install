@@ -161,6 +161,25 @@ function homeIsWritableByOthers(home) {
   }
 }
 
+function readOwnerEndpointValues(home) {
+  const directory = path.join(home, '.marrow');
+  const results = [];
+  for (const name of OWNER_ENV_FILES) {
+    const filePath = path.join(directory, name);
+    if (!fs.existsSync(filePath) || !isPrivateOwnerFile(filePath, home)) continue;
+    try {
+      const values = parseKeyLines(fs.readFileSync(filePath, 'utf8'));
+      results.push({
+        MARROW_BASE_URL: values.MARROW_BASE_URL || '',
+        MARROW_ALLOWED_BASE_URLS: values.MARROW_ALLOWED_BASE_URLS || '',
+      });
+    } catch {
+      // Unreadable owner file supplies no allowlist.
+    }
+  }
+  return results;
+}
+
 function readOwnerApiKey(home) {
   const { apiKey, source, conflict } = readOwnerKeyDetail(home);
   return { apiKey, source, conflict };
@@ -230,5 +249,6 @@ module.exports = {
   isPrivateOwnerFile,
   ownerKeyStoreState,
   readOwnerApiKey,
+  readOwnerEndpointValues,
   readOwnerKeyDetail,
 };

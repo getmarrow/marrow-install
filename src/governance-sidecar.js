@@ -210,6 +210,13 @@ function json(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
+function timingSafeEqualToken(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  const left = crypto.createHash('sha256').update(provided).digest();
+  const right = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(left, right);
+}
+
 async function startGovernanceSidecar(options, handlers) {
   if (!options.apiKey) throw new Error('MARROW_API_KEY is required to start the governance sidecar.');
   const port = Number(options.sidecarPort || process.env.MARROW_SIDECAR_PORT || 0);
@@ -231,7 +238,7 @@ async function startGovernanceSidecar(options, handlers) {
       if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::1') {
         return json(res, 403, { ok: false, error: 'loopback_only' });
       }
-      if (req.headers.authorization !== `Bearer ${authToken}`) {
+      if (!timingSafeEqualToken(req.headers.authorization, `Bearer ${authToken}`)) {
         return json(res, 401, { ok: false, error: 'invalid_sidecar_token' });
       }
       const url = new URL(req.url || '/', 'http://127.0.0.1');

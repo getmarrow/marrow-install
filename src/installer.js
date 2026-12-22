@@ -5563,7 +5563,7 @@ function printUninstallReport(report, sink = (text) => process.stdout.write(text
 const SELF_TEST_READ_TIMEOUT_MS = 15_000;
 
 async function requestJson(url, options) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(SELF_TEST_READ_TIMEOUT_MS), ...options });
+  const res = await fetch(url, { signal: AbortSignal.timeout(SELF_TEST_READ_TIMEOUT_MS), redirect: 'manual', ...options });
   const text = await res.text();
   let json = {};
   try {
@@ -5625,6 +5625,7 @@ async function selfTestWrite(url, options, { idempotencyKey, complete, retryDela
       res = await fetch(url, {
         ...options,
         headers: { ...options.headers, 'idempotency-key': idempotencyKey },
+        redirect: 'manual',
         signal: AbortSignal.timeout(Math.max(1, Math.min(perAttempt, remaining))),
       });
     } catch (error) {

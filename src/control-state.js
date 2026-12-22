@@ -3,8 +3,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
-const { DEFAULT_BASE_URL, assertSafeBaseUrl, emitNoticeOnce, ownerKeyBaseUrl } = require('./base-url-policy');
-const { ownerKeyStoreState, readOwnerKeyDetail } = require('./owner-env');
+const { DEFAULT_BASE_URL, assertSafeBaseUrl, emitNoticeOnce, envKeyBaseUrl, ownerKeyBaseUrl } = require('./base-url-policy');
+const { ownerKeyStoreState, readOwnerEndpointValues, readOwnerKeyDetail } = require('./owner-env');
 
 const CONTROL_STATE_VERSION = 1;
 const CONTROL_STATE_DIRECTORY = '.marrow';
@@ -92,7 +92,16 @@ async function bestEffortLifecycle(event, options = {}) {
     emitNoticeOnce(`skipped delivering the control event to Marrow: ${error.message}`);
     return false;
   }
-  try { const response = await fetch(`${baseUrl.replace(/\/$/, '')}/v1/agent/integrations/events`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(event), signal: AbortSignal.timeout(1500) }); return response.ok; } catch { return false; }
+  if (!options.apiKey && !options.baseUrl && process.env.MARROW_BASE_URL) {
+    const decision = envKeyBaseUrl({
+      candidate: baseUrl,
+      ownerEndpoints: readOwnerEndpointValues(options.home || process.env.HOME || process.env.USERPROFILE || os.homedir()),
+      source: 'MARROW_BASE_URL from the process environment',
+    });
+    baseUrl = decision.baseUrl;
+    emitNoticeOnce(decision.notice);
+  }
+  try { const response = await fetch(`${baseUrl.replace(/\/$/, '')}/v1/agent/integrations/events`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(event), redirect: 'manual', signal: AbortSignal.timeout(1500) }); return response.ok; } catch { return false; }
 }
 function boundedIdentity(value, fallback) { const safe = String(value || '').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64); return safe || fallback; }
 function persistBypassReceipt(input, options = {}) {
@@ -216,6 +225,15 @@ function resolveControlAuth(options = {}) {
   } else {
     const candidate = String(options.baseUrl || (optKey ? '' : env.MARROW_BASE_URL) || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL;
     baseUrl = assertSafeBaseUrl(candidate, options.baseUrl ? 'baseUrl' : 'MARROW_BASE_URL');
+    if (!optKey && !options.baseUrl && env.MARROW_BASE_URL) {
+      const decision = envKeyBaseUrl({
+        candidate: baseUrl,
+        ownerEndpoints: readOwnerEndpointValues(home),
+        source: 'MARROW_BASE_URL from the process environment',
+      });
+      emitNoticeOnce(decision.notice);
+      baseUrl = assertSafeBaseUrl(decision.baseUrl, 'MARROW_BASE_URL');
+    }
   }
   return { apiKey, source, baseUrl, fromOwnerFile, missingReason: null };
 }
@@ -249,6 +267,7 @@ async function preflightControlEnableAuth(options = {}) {
     const response = await fetchImpl(`${resolved.baseUrl.replace(/\/$/, '')}/v1/agent/status`, {
       method: 'GET',
       headers: { authorization: `Bearer ${resolved.apiKey}`, accept: 'application/json' },
+      redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status === 401) {

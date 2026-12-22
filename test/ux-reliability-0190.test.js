@@ -105,13 +105,13 @@ test('0.1.90 Fix 1: control enable refuses on HTTP 401 from process env or ~/.ma
   try {
     control.writeLocalControlState(false, { home });
 
-    // Process env key rejected with 401
+    // Process env key rejected with 401 (unallowlisted remote MARROW_BASE_URL ignored, falls back to official endpoint)
     await assert.rejects(
       control.runControlCli(['control', 'enable'], {
         home,
         env: { MARROW_API_KEY: envKey, MARROW_BASE_URL: 'https://api.example.test' },
         fetch: async (url, init) => {
-          assert.equal(url, 'https://api.example.test/v1/agent/status');
+          assert.equal(url, 'https://api.getmarrow.ai/v1/agent/status');
           assert.equal(init.headers.authorization, `Bearer ${envKey}`);
           return { ok: false, status: 401 };
         },

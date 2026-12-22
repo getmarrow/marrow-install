@@ -14,8 +14,8 @@ const {
   verifyActionPermit,
 } = require('./enforcement-client');
 const { startGovernanceSidecar } = require('./governance-sidecar');
-const { KEYLESS_NEXT_STEP, readOwnerKeyDetail } = require('./owner-env');
-const { assertSafeBaseUrl, emitNoticeOnce, ownerKeyBaseUrl } = require('./base-url-policy');
+const { KEYLESS_NEXT_STEP, readOwnerEndpointValues, readOwnerKeyDetail } = require('./owner-env');
+const { assertSafeBaseUrl, emitNoticeOnce, envKeyBaseUrl, ownerKeyBaseUrl } = require('./base-url-policy');
 const {
   controllerStatus,
   ensureCurrentGovernanceController,
@@ -1183,6 +1183,15 @@ function parseBaseOptions(argv, startIndex = 0) {
     const decision = ownerKeyBaseUrl({ candidate: baseUrlSource ? options.baseUrl : '', ownerValues: ownerKey.endpoint, fileName: ownerKey.fileName, source: baseUrlSource || undefined });
     options.baseUrl = decision.baseUrl;
     emitNoticeOnce(decision.notice);
+  } else if (environmentKey && !options.keyFromArg && baseUrlSource) {
+    const validated = assertSafeBaseUrl(options.baseUrl, baseUrlSource === 'the --base-url option' ? '--base-url' : 'MARROW_BASE_URL');
+    const decision = envKeyBaseUrl({
+      candidate: validated,
+      ownerEndpoints: readOwnerEndpointValues(process.env.HOME || process.env.USERPROFILE || os.homedir()),
+      source: baseUrlSource,
+    });
+    options.baseUrl = decision.baseUrl;
+    emitNoticeOnce(decision.notice);
   }
   options.baseUrl = assertSafeBaseUrl(options.baseUrl, baseUrlSource === 'the --base-url option' ? '--base-url' : 'MARROW_BASE_URL');
   if (!options.sessionId) {
@@ -1315,6 +1324,7 @@ async function rawRequest(options, method, route, body, extraHeaders = {}, { tim
     method,
     headers: { ...headers(options), ...extraHeaders },
     body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: 'manual',
     ...(requestSignal ? { signal: requestSignal } : {}),
   });
   const text = await response.text();

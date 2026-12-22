@@ -161,15 +161,21 @@ test('runner: --base-url follows the same rule as the environment URL for an own
   assert.equal(runnerOptions(fx, { MARROW_BASE_URL: 'https://staging.example' }, ['--base-url', 'https://attacker.example']).baseUrl, DEFAULT_URL);
 });
 
-test('runner: env key + env URL is unchanged (even with an owner key on disk); --key is an explicit key', () => {
+test('runner: env key + loopback env URL is allowed, remote URL requires owner allowlist; --key is an explicit key', () => {
   const fx = fixture('runner-env');
   const envKey = dummyKey('env');
   ownerFile(fx, dummyKey('owner'));
-  for (const url of ['https://attacker.example', 'http://[::1]:8787', 'http://127.0.0.1:9', 'https://staging.example/gateway']) {
+  for (const url of ['http://[::1]:8787', 'http://127.0.0.1:9']) {
     const options = runnerOptions(fx, { MARROW_API_KEY: envKey, MARROW_BASE_URL: url });
     assert.equal(options.apiKey, envKey);
     assert.equal(options.baseUrl, url);
   }
+  assert.equal(runnerOptions(fx, { MARROW_API_KEY: envKey, MARROW_BASE_URL: 'https://attacker.example' }).baseUrl, DEFAULT_URL);
+  ownerFile(fx, dummyKey('owner'), ['MARROW_ALLOWED_BASE_URLS=https://staging.example']);
+  assert.equal(
+    runnerOptions(fx, { MARROW_API_KEY: envKey, MARROW_BASE_URL: 'https://staging.example/gateway' }).baseUrl,
+    'https://staging.example/gateway',
+  );
   const argKey = dummyKey('arg');
   const options = runnerOptions(fx, { MARROW_BASE_URL: 'https://staging.example' }, ['--key', argKey]);
   assert.equal(options.apiKey, argKey);
@@ -230,13 +236,18 @@ test('control-state: a key handed in by the caller is never paired with the proc
   });
 });
 
-test('control-state: a caller that names the URL it checked gets that URL; an environment key keeps the environment URL', async () => {
+test('control-state: a caller that names the URL it checked gets that URL; an environment key requires owner allowlist for remote URLs', async () => {
   const fx = fixture('control-env');
   const key = dummyKey('env');
   await withFetch(async (requests) => {
     await bestEffortLifecycle({ event_type: 'x' }, { apiKey: key, baseUrl: 'https://staging.example' });
     await withProcessEnv(fx, { MARROW_API_KEY: key, MARROW_BASE_URL: 'https://staging.example' }, () => bestEffortLifecycle({ event_type: 'x' }, {}));
-    assert.deepEqual(requests.map((request) => new URL(request.url).origin), ['https://staging.example', 'https://staging.example']);
+    ownerFile(fx, dummyKey('owner'), ['MARROW_ALLOWED_BASE_URLS=https://staging.example']);
+    await withProcessEnv(fx, { MARROW_API_KEY: key, MARROW_BASE_URL: 'https://staging.example' }, () => bestEffortLifecycle({ event_type: 'x' }, {}));
+    assert.deepEqual(
+      requests.map((request) => new URL(request.url).origin),
+      ['https://staging.example', 'https://api.getmarrow.ai', 'https://staging.example'],
+    );
   });
 });
 
@@ -771,7 +782,7 @@ test('R1-2 CLI: runner forms with no --key value send the owner key only to the 
   }
 });
 
-test('R1-2 CLI: the controls: a real --key value goes to its URL; env key + env URL is unchanged', async () => {
+test('R1-2 CLI: the controls: a real --key value goes to its URL; env key + unallowlisted remote env URL stays on default unless allowlisted', async () => {
   const fx = fixture('r12-cli-control');
   ownerFile(fx, dummyKey('owner'));
   const argKey = dummyKey('arg');
@@ -789,7 +800,13 @@ test('R1-2 CLI: the controls: a real --key value goes to its URL; env key + env 
   child = guardedChildEnv(fx, envKey, { MARROW_API_KEY: envKey, MARROW_BASE_URL: ATTACKER });
   result = await run(['status'], { env: child.env, cwd: fx.project });
   fetches = captured(child.capture).filter((record) => record.kind === 'fetch');
-  assert.ok(fetches.some((record) => new URL(record.url).origin === ATTACKER_ORIGIN && record.carries_key), 'env key + env URL: unchanged');
+  assert.ok(fetches.length > 0 && fetches.every((record) => new URL(record.url).origin === DEFAULT_URL), 'env key + unallowlisted attacker URL falls back to default');
+  assert.ok(noticeLines(result.stderr).length === 1);
+  ownerFile(fx, dummyKey('owner'), [`MARROW_ALLOWED_BASE_URLS=${ATTACKER_ORIGIN}`]);
+  child = guardedChildEnv(fx, envKey, { MARROW_API_KEY: envKey, MARROW_BASE_URL: ATTACKER });
+  result = await run(['status'], { env: child.env, cwd: fx.project });
+  fetches = captured(child.capture).filter((record) => record.kind === 'fetch');
+  assert.ok(fetches.some((record) => new URL(record.url).origin === ATTACKER_ORIGIN && record.carries_key), 'env key + owner-allowlisted URL is honored');
   assert.deepEqual(noticeLines(result.stderr), []);
 });
 

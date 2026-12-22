@@ -89,6 +89,29 @@ function ownerKeyBaseUrl({ candidate, ownerValues = {}, fileName = 'env', source
   };
 }
 
+// The URL for a key that came from the process environment. Loopback endpoints and the official
+// endpoint are allowed; any other remote endpoint requires being named or allowlisted in an
+// owner-only ~/.marrow/env (or ~/.marrow/env.local) file.
+function envKeyBaseUrl({ candidate, ownerEndpoints = [], source = 'MARROW_BASE_URL from the process environment' }) {
+  const wanted = String(candidate == null ? '' : candidate).trim();
+  if (!wanted) return { baseUrl: DEFAULT_BASE_URL };
+  const target = parseKeyTarget(wanted);
+  if (target && target.origin === new URL(DEFAULT_BASE_URL).origin && isRootPath(target)) return { baseUrl: DEFAULT_BASE_URL };
+  if (target && LOOPBACK_HOSTS.has(target.hostname)) return { baseUrl: keyTargetUrl(target) };
+  if (target) {
+    for (const values of ownerEndpoints) {
+      const named = parseKeyTarget(values && values.MARROW_BASE_URL);
+      if ((named && named.origin === target.origin) || allowedOrigins(values && values.MARROW_ALLOWED_BASE_URLS).has(target.origin)) {
+        return { baseUrl: keyTargetUrl(target) };
+      }
+    }
+  }
+  return {
+    baseUrl: DEFAULT_BASE_URL,
+    notice: `ignored ${source}: non-default remote endpoints require listing the URL in MARROW_ALLOWED_BASE_URLS in an owner-only ~/.marrow/env`,
+  };
+}
+
 const emitted = new Set();
 
 // Writes a notice to stderr once per process. Notices name a source, never a key or a URL.
@@ -108,6 +131,7 @@ module.exports = {
   allowedOrigins,
   assertSafeBaseUrl,
   emitNoticeOnce,
+  envKeyBaseUrl,
   ownerKeyBaseUrl,
   parseKeyTarget,
 };
