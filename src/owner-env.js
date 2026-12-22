@@ -5,6 +5,7 @@ const path = require('node:path');
 // ~/.marrow/env is the owner-only key store that the Marrow MCP server, SDK hooks and this
 // installer already read. Values are parsed in memory and never printed or logged.
 const OWNER_ENV_FILES = ['env.local', 'env'];
+const MAX_OWNER_ENV_BYTES = 1024 * 1024;
 const KEY_NAMES = ['MARROW_API_KEY', 'MARROW_KEY'];
 // Read from the same trusted file, to decide where its key may be sent (base-url-policy.js).
 const ENDPOINT_NAMES = ['MARROW_BASE_URL', 'MARROW_ALLOWED_BASE_URLS'];
@@ -16,6 +17,7 @@ function currentUid() {
 // `ignoreHomeWrite` skips only the "home folder is not group- or other-writable" rule, to tell whether the home folder is
 // the one thing wrong (doctor names the cause).
 function isPrivateOwnerFile(filePath, home, { ignoreHomeWrite = false } = {}) {
+  if (process.platform === 'win32') return false;
   try {
     const resolvedHome = path.resolve(home);
     const resolvedFile = path.resolve(filePath);
@@ -161,21 +163,52 @@ function homeIsWritableByOthers(home) {
   }
 }
 
+function readBoundedPrivateOwnerFile(filePath, home) {
+  if (process.platform === 'win32') return null;
+  const resolvedFile = path.resolve(filePath);
+  const flags = fs.constants.O_RDONLY
+    | (fs.constants.O_NONBLOCK || 0)
+    | (fs.constants.O_NOFOLLOW || 0);
+  let fd;
+  try {
+    fd = fs.openSync(resolvedFile, flags);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_OWNER_ENV_BYTES) return null;
+    const buffer = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      if (read <= 0) break;
+      length += read;
+    }
+    if (length > stat.size) return null;
+    if (!isPrivateOwnerFile(resolvedFile, home)) return null;
+    const pathStat = fs.lstatSync(resolvedFile);
+    if (!pathStat.isFile() || pathStat.dev !== stat.dev || pathStat.ino !== stat.ino) return null;
+    return buffer.subarray(0, length).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readOwnerEndpointValues(home) {
   const directory = path.join(home, '.marrow');
   const results = [];
   for (const name of OWNER_ENV_FILES) {
     const filePath = path.join(directory, name);
-    if (!fs.existsSync(filePath) || !isPrivateOwnerFile(filePath, home)) continue;
-    try {
-      const values = parseKeyLines(fs.readFileSync(filePath, 'utf8'));
-      results.push({
-        MARROW_BASE_URL: values.MARROW_BASE_URL || '',
-        MARROW_ALLOWED_BASE_URLS: values.MARROW_ALLOWED_BASE_URLS || '',
-      });
-    } catch {
-      // Unreadable owner file supplies no allowlist.
-    }
+    const raw = readBoundedPrivateOwnerFile(filePath, home);
+    if (raw === null) continue;
+    const values = parseKeyLines(raw);
+    results.push({
+      MARROW_BASE_URL: values.MARROW_BASE_URL || '',
+      MARROW_ALLOWED_BASE_URLS: values.MARROW_ALLOWED_BASE_URLS || '',
+    });
   }
   return results;
 }

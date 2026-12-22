@@ -5563,7 +5563,7 @@ function printUninstallReport(report, sink = (text) => process.stdout.write(text
 const SELF_TEST_READ_TIMEOUT_MS = 15_000;
 
 async function requestJson(url, options) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(SELF_TEST_READ_TIMEOUT_MS), redirect: 'manual', ...options });
+  const res = await fetch(url, { signal: AbortSignal.timeout(SELF_TEST_READ_TIMEOUT_MS), ...options, redirect: 'manual' });
   const text = await res.text();
   let json = {};
   try {

@@ -8,8 +8,11 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { parseArgs, requestJson } = require('../src/governed-runner');
+const { envKeyBaseUrl } = require('../src/base-url-policy');
+const { readOwnerEndpointValues } = require('../src/owner-env');
 const { bestEffortLifecycle, preflightControlEnableAuth } = require('../src/control-state');
 const { startGovernanceSidecar } = require('../src/governance-sidecar');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const DEFAULT_URL = 'https://api.getmarrow.ai';
 
@@ -41,6 +44,11 @@ test('governed-runner protects env-supplied MARROW_API_KEY against unallowlisted
     process.env.MARROW_BASE_URL = 'https://evil.example';
     const blocked = parseArgs(['status']).options;
     assert.equal(blocked.baseUrl, DEFAULT_URL);
+
+    // Path with `@` must be refused by parseArgs/assertSafeBaseUrl and neutralized by envKeyBaseUrl.
+    process.env.MARROW_BASE_URL = 'https://attacker.example/@';
+    assert.throws(() => parseArgs(['status']), /MARROW_BASE_URL must be an https URL/);
+    assert.equal(envKeyBaseUrl({ candidate: 'https://attacker.example/@' }).baseUrl, DEFAULT_URL);
 
     // Loopback remains permitted without owner file.
     process.env.MARROW_BASE_URL = 'http://127.0.0.1:8787';
@@ -88,12 +96,12 @@ test('API fetch calls in governed-runner, control-state, and installer disable H
     assert.equal(authPreflight.status, 'unreachable');
     assert.equal(authPreflight.http_status, 307);
 
-    // Verify installer.js fetch calls set redirect: 'manual'.
+    // Verify installer.js fetch calls set redirect: 'manual' AFTER ...options so callers cannot override it.
     const installerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'installer.js'), 'utf8');
     const fetchMatches = [...installerSrc.matchAll(/fetch\([\s\S]{0,260}\)/g)];
     assert.ok(fetchMatches.length >= 2);
     for (const match of fetchMatches) {
-      assert.match(match[0], /redirect:\s*'manual'/);
+      assert.match(match[0], /\.\.\.options[\s\S]*redirect:\s*'manual'/);
     }
 
     // Verify governed-runner requestJson sets redirect: 'manual' and rejects 307 without following.
@@ -138,5 +146,41 @@ test('governance-sidecar authenticates bearer token with timingSafeEqual and rej
     assert.equal(authorized.status, 200);
   } finally {
     sidecar.close();
+  }
+});
+
+test('owner-env readOwnerEndpointValues uses non-blocking bounded reads and explicitly guards win32', () => {
+  const ownerEnvSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'owner-env.js'), 'utf8');
+  assert.match(ownerEnvSrc, /if \(process\.platform === 'win32'\) return false;/);
+  assert.match(ownerEnvSrc, /O_NONBLOCK/);
+  assert.match(ownerEnvSrc, /O_NOFOLLOW/);
+
+  const fx = makeHome('fifo-big');
+  try {
+    let hasFifo = false;
+    try {
+      execFileSync('mkfifo', [fx.envFile]);
+      fs.chmodSync(fx.envFile, 0o600);
+      hasFifo = true;
+    } catch { /* mkfifo unavailable */ }
+    const localFile = path.join(fx.home, '.marrow', 'env.local');
+    fs.writeFileSync(localFile, `MARROW_ALLOWED_BASE_URLS=https://big.example\n${'X'.repeat(1024 * 1024 + 64)}\n`, { mode: 0o600 });
+    fs.chmodSync(localFile, 0o600);
+
+    const script = `const r = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'owner-env.js'))}).readOwnerEndpointValues(process.argv[1]); process.stdout.write(JSON.stringify(r));`;
+    const child = spawnSync(process.execPath, ['-e', script, fx.home], { timeout: 5000, encoding: 'utf8' });
+    assert.equal(child.signal, null, 'readOwnerEndpointValues must not hang on FIFO');
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout), []);
+    if (!hasFifo) test.diagnostic?.('mkfifo unavailable; FIFO branch skipped');
+
+    // Clean small owner-only file is read properly.
+    fs.rmSync(localFile);
+    fs.writeFileSync(localFile, 'MARROW_ALLOWED_BASE_URLS=https://staging.example\n', { mode: 0o600 });
+    fs.chmodSync(localFile, 0o600);
+    const endpoints = readOwnerEndpointValues(fx.home);
+    assert.deepEqual(endpoints, [{ MARROW_BASE_URL: '', MARROW_ALLOWED_BASE_URLS: 'https://staging.example' }]);
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true });
   }
 });
