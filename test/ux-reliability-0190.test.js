@@ -756,15 +756,15 @@ test('0.1.90 Fix 4: Antigravity CLI/IDE, OpenClaw, Pi, Roo Code, and Kilo Code w
 // Fix 5: SDK pin updated 3.8.1 -> 3.9.0
 // ===========================================================================
 
-test('0.1.90 Fix 5: @getmarrow/sdk pin is updated to 3.9.0 with verified integrity', () => {
-  assert.equal(PINS.SDK_ADAPTER_VERSION, '3.9.0');
-  assert.equal(PINS.SDK_ADAPTER_INTEGRITY, 'sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==');
+test('0.1.90 Fix 5: @getmarrow/sdk pin is updated to 3.9.1 with verified integrity', () => {
+  assert.equal(PINS.SDK_ADAPTER_VERSION, '3.9.1');
+  assert.equal(PINS.SDK_ADAPTER_INTEGRITY, 'sha512-m+1IJnTW3DaYQ1EUxjTGQ4gq1208vVMNZ+FbifY3xr2WxZpOtAVRSezFxEvfncu9DQj3WQaUxeH19jOk2D0Xuw==');
   const dir = tempDir('marrow-sdk-pin-');
   try {
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { '@getmarrow/sdk': '^3.8.1' } }));
     const report = inspectSdkDependency(detectEnvironment(dir, {}));
-    assert.equal(report.expected_version, '3.9.0');
-    assert.equal(report.install_command, 'npm install @getmarrow/sdk@3.9.0');
+    assert.equal(report.expected_version, '3.9.1');
+    assert.equal(report.install_command, 'npm install @getmarrow/sdk@3.9.1');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

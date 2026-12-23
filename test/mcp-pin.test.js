@@ -8,42 +8,42 @@ const test = require('node:test');
 const PINS = require('../src/pins');
 const installer = require('../src/installer');
 
-// The MCP pin is @getmarrow/mcp 3.9.133, packed from marrow-mcp c814349b (src/pins.js says how its
+// The MCP pin is @getmarrow/mcp 3.9.134, packed from marrow-mcp d6ac3d01 (src/pins.js says how its
 // integrity was computed, and that the release chain must re-verify it against the published
 // tarball before this installer is published). The vendored dist/ the tests decide with is that
 // build's, and every command and MCP entry the installer writes names that version.
 
-const MCP_FIXTURES = path.join(__dirname, 'fixtures', 'mcp-3.9.133');
+const MCP_FIXTURES = path.join(__dirname, 'fixtures', 'mcp-3.9.134');
 const EXPECTED = {
-  version: '3.9.133',
-  sourceSha: 'c814349bbcf1b2af4f5d965fdd8745214f5eee8d',
-  integrity: 'sha512-yr9N8atTS2Ygq/5lyiXdmrOS8qhCDVJWXEX2khG7nJtRxWFJ/Lv9WMNs9v7bTRiupb6a63804ybQ5xen5DEhnA==',
+  version: '3.9.134',
+  sourceSha: 'd6ac3d01dc7cffb97212d2e07609da3e0f291b04',
+  integrity: 'sha512-gT0iqYJTTTnYdA5xC3VeDdNBwFTDQIoZMztUplzgbMtHjtESSanNf+3YhoPOsm6o1zkL887i1EONwfkwS1PftQ==',
 };
 // The SDK the pinned MCP depends on exactly (its packed tarball). Written out here as well as in src/pins.js, like the MCP
 // values above, so that editing one of the two is caught: every other test reads this value back from the pins.
 const EXPECTED_SDK = {
-  version: '3.9.0',
-  integrity: 'sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==',
+  version: '3.9.1',
+  integrity: 'sha512-m+1IJnTW3DaYQ1EUxjTGQ4gq1208vVMNZ+FbifY3xr2WxZpOtAVRSezFxEvfncu9DQj3WQaUxeH19jOk2D0Xuw==',
 };
 const PUBLISHED_0170_INTEGRITY = 'sha512-hTs4jTJmySLk8hHgsGIZksMo9+eO5kjQmU1EJyDX8Qqm9Z+V+yDkauop19roasVvOAFsK3dJjqLoIh7gRhoXJQ==';
 
-test('src/pins.js pins @getmarrow/mcp 3.9.133 from marrow-mcp c814349b, not the 3.9.102 of the published 0.1.70', () => {
+test('src/pins.js pins @getmarrow/mcp 3.9.134 from marrow-mcp d6ac3d01, not the 3.9.102 of the published 0.1.70', () => {
   assert.equal(PINS.MCP_ADAPTER_VERSION, EXPECTED.version);
   assert.equal(PINS.MCP_ADAPTER_SOURCE_SHA, EXPECTED.sourceSha);
   assert.equal(PINS.MCP_ADAPTER_INTEGRITY, EXPECTED.integrity);
   assert.notEqual(PINS.MCP_ADAPTER_INTEGRITY, PUBLISHED_0170_INTEGRITY);
   assert.notEqual(PINS.MCP_ADAPTER_VERSION, '3.9.102');
-  // The host-approval layout is untouched by this pin; the SDK pin is 3.9.0.
+  // The host-approval layout is untouched by this pin; the SDK pin is 3.9.1.
   assert.equal(PINS.MCP_HOST_APPROVAL_HOOKS_SINCE, '3.9.99');
   assert.equal(PINS.SDK_ADAPTER_VERSION, EXPECTED_SDK.version);
   assert.equal(PINS.SDK_ADAPTER_INTEGRITY, EXPECTED_SDK.integrity);
   assert.match(PINS.SDK_ADAPTER_INTEGRITY, /^sha512-[A-Za-z0-9+/]{86}==$/);
   // The note that tells the release chain what to verify is part of the pin.
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'pins.js'), 'utf8');
-  assert.match(source, /RE-VERIFY THIS PIN\s+\/\/ AGAINST THE PUBLISHED @getmarrow\/mcp@3\.9\.133 TARBALL BEFORE THIS INSTALLER IS PUBLISHED/);
+  assert.match(source, /RE-VERIFY THIS PIN\s+\/\/ AGAINST THE PUBLISHED @getmarrow\/mcp@3\.9\.134 TARBALL BEFORE THIS INSTALLER IS PUBLISHED/);
 });
 
-test('the vendored 3.9.133 dist/ is the pinned build: its manifest names the pin, and every file is its recorded sha256', () => {
+test('the vendored 3.9.134 dist/ is the pinned build: its manifest names the pin, and every file is its recorded sha256', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(MCP_FIXTURES, 'MANIFEST.json'), 'utf8'));
   assert.equal(manifest.version, PINS.MCP_ADAPTER_VERSION);
   assert.equal(manifest.source_sha, PINS.MCP_ADAPTER_SOURCE_SHA);

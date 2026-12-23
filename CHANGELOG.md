@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.97
+
+- Security: protect env-supplied `MARROW_API_KEY` against unallowlisted remote `MARROW_BASE_URL` overrides (including Windows fail-closed and bounded `O_NONBLOCK | O_NOFOLLOW` owner-env reads), enforce `redirect: 'manual'` on API requests, and use constant-time SHA-256 comparison for sidecar bearer auth.
+- Repin `@getmarrow/mcp` to `3.9.134` (`d6ac3d01`) and `@getmarrow/sdk` to `3.9.1`.
+
 ## v0.1.96
 
 - Repin `@getmarrow/mcp` to `3.9.133` (`c814349b`, passive `model_usage` ROI proof with `workflow_id`, honest first-party billing/dimension defaults and Claude `cache_ttl`, truthful `pending-decisions` handling of `202 observed_unverified` and `committed: false`, `hook-label-shapes` commit-shape parity for `cd`/`git -C`/`--`, and fail-closed `degraded_gate_no_authority` enforcement).

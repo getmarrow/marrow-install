@@ -2,19 +2,19 @@
 // This is the only place they are set: a release changes the MCP version, source SHA and
 // integrity here together (and the SDK pair together), and the tests read them from here.
 //
-// The MCP pin is @getmarrow/mcp 3.9.133, the release commit marrow-mcp c814349b. The integrity is the
-// sha512 of that release's packed tarball (verified against published @getmarrow/mcp@3.9.133 on npm),
-// and the source SHA is the release commit. The nine files in test/fixtures/mcp-3.9.133 are
+// The MCP pin is @getmarrow/mcp 3.9.134, the release commit marrow-mcp d6ac3d01. The integrity is the
+// sha512 of that release's packed tarball (verified against published @getmarrow/mcp@3.9.134 on npm),
+// and the source SHA is the release commit. The nine files in test/fixtures/mcp-3.9.134 are
 // dist/ of the same tarball, byte for byte, and MANIFEST.json there records them. The SDK pin is
-// @getmarrow/sdk 3.9.0 (verified against published @getmarrow/sdk@3.9.0 on npm).
+// @getmarrow/sdk 3.9.1 (verified against published @getmarrow/sdk@3.9.1 on npm).
 // THE RELEASE CHAIN MUST RE-VERIFY THIS PIN
-// AGAINST THE PUBLISHED @getmarrow/mcp@3.9.133 TARBALL BEFORE THIS INSTALLER IS PUBLISHED, and
+// AGAINST THE PUBLISHED @getmarrow/mcp@3.9.134 TARBALL BEFORE THIS INSTALLER IS PUBLISHED, and
 // change the source SHA and integrity here if the published tarball differs. The same goes for the
-// published @getmarrow/sdk@3.9.0 tarball and SDK_ADAPTER_INTEGRITY.
+// published @getmarrow/sdk@3.9.1 tarball and SDK_ADAPTER_INTEGRITY.
 module.exports = Object.freeze({
-  MCP_ADAPTER_VERSION: '3.9.133',
-  MCP_ADAPTER_SOURCE_SHA: 'c814349bbcf1b2af4f5d965fdd8745214f5eee8d',
-  MCP_ADAPTER_INTEGRITY: 'sha512-yr9N8atTS2Ygq/5lyiXdmrOS8qhCDVJWXEX2khG7nJtRxWFJ/Lv9WMNs9v7bTRiupb6a63804ybQ5xen5DEhnA==',
+  MCP_ADAPTER_VERSION: '3.9.134',
+  MCP_ADAPTER_SOURCE_SHA: 'd6ac3d01dc7cffb97212d2e07609da3e0f291b04',
+  MCP_ADAPTER_INTEGRITY: 'sha512-gT0iqYJTTTnYdA5xC3VeDdNBwFTDQIoZMztUplzgbMtHjtESSanNf+3YhoPOsm6o1zkL887i1EONwfkwS1PftQ==',
   // The first MCP version that ships the host-approval hook entrypoints
   // (claude-permission-request-hook, cursor-context-hook, gemini-context-hook) and reads Cursor's
   // shell/MCP execution events and Gemini's BeforeAgent prompt. The installer writes the
@@ -24,6 +24,6 @@ module.exports = Object.freeze({
   // version the host-approvals MCP is published as when the release re-pins the MCP above.
   MCP_HOST_APPROVAL_HOOKS_SINCE: '3.9.99',
   // The SDK pin, at the backend's parity version. Change version and integrity together.
-  SDK_ADAPTER_VERSION: '3.9.0',
-  SDK_ADAPTER_INTEGRITY: 'sha512-uUEh/Y/voTQfdNA/elgeBnZpFgPB2/NsWxKPl1Pl6A/fJp03CLy/v8k8LoukBX2zD2rkBh8vEzbuzeoAn9DqUw==',
+  SDK_ADAPTER_VERSION: '3.9.1',
+  SDK_ADAPTER_INTEGRITY: 'sha512-m+1IJnTW3DaYQ1EUxjTGQ4gq1208vVMNZ+FbifY3xr2WxZpOtAVRSezFxEvfncu9DQj3WQaUxeH19jOk2D0Xuw==',
 });
